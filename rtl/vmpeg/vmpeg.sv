@@ -1,4 +1,4 @@
-`include "mpeg/util.svh"
+`include "vmpeg_util.svh"
 
 module vmpeg (
     input clk,

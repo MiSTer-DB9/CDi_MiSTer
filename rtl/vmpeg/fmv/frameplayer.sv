@@ -1,7 +1,7 @@
 
-`include "../../bus.svh"
-`include "../../videotypes.svh"
-`include "../util.svh"
+`include "bus.svh"
+`include "videotypes.svh"
+`include "vmpeg_util.svh"
 
 module frameplayer (
     input clkvideo,

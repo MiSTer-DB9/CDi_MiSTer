@@ -37,9 +37,10 @@ rm -f videosim/*.png
 verilator --top-module emu -CFLAGS "-DCROP=${CROP} ${cpp_flags}" \
      "${debug_flags[@]}" \
     --cc --exe --build   \
-    --build-jobs 8 videosim_top.cpp -I../rtl  \
-    ../rtl/*.sv ../CDi.sv ../sys/gamma_corr.sv ../rtl/*.v  \
-    -I../rtl/mpeg -I../rtl/mpeg/fma ../rtl/mpeg/*.v ../rtl/mpeg/*.sv \
-    ../rtl/mpeg/fma/*.sv  ../rtl/mpeg/fmv/*.sv  \
+    --build-jobs 8 videosim_top.cpp -I../rtl -I../rtl/include  \
+    ../rtl/cdic/*.sv ../rtl/*.sv ../rtl/front_display/u3090mg.sv \
+    ../rtl/mcd212/*.sv ../rtl/slave/*.sv ../CDi.sv ../sys/gamma_corr.sv ../rtl/*.v  \
+    ../rtl/vmpeg/*.v ../rtl/vmpeg/*.sv \
+    ../rtl/vmpeg/fma/*.sv  ../rtl/vmpeg/fmv/*.sv  \
     tg68kdotc_verilog_wrapper.v ur6805.v \
     /usr/lib/x86_64-linux-gnu/libpng.so && CDI_RAMDUMP_GLOB="${DUMP_GLOB}" CDI_VIDEO_HACKS_FILE=videosim_hacks.txt ./obj_dir/Vemu "$@"

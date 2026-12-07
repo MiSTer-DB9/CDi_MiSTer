@@ -1,5 +1,5 @@
 `include "videotypes.svh"
-`include "mpeg/util.svh"
+`include "vmpeg_util.svh"
 
 module cditop (
     input clk30,

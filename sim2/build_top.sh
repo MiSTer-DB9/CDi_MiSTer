@@ -19,8 +19,9 @@ CXXFLAGS="${CXXFLAGS:-} -march=native" verilator --top-module emu \
      --compiler-include "$PWD/save_serialize.h" \
      -O2 -CFLAGS "$cpp_flags" \
      --cc --exe --build \
-    --build-jobs 8 -LDFLAGS "-lpng" sim_top.cpp imgwrite.cpp -I../rtl \
-    ../rtl/*.sv ../CDi.sv ../sys/gamma_corr.sv ../rtl/*.v \
-    -I../rtl/mpeg -I../rtl/mpeg/fma ../rtl/mpeg/*.v ../rtl/mpeg/*.sv \
-    ../rtl/mpeg/fma/*.sv  ../rtl/mpeg/fmv/*.sv  \
+    --build-jobs 8 -LDFLAGS "-lpng" sim_top.cpp imgwrite.cpp -I../rtl -I../rtl/include \
+    ../rtl/cdic/*.sv ../rtl/*.sv ../rtl/front_display/*.sv \
+    ../rtl/mcd212/*.sv ../rtl/slave/*.sv ../CDi.sv ../sys/gamma_corr.sv ../rtl/*.v \
+    ../rtl/vmpeg/*.v ../rtl/vmpeg/*.sv \
+    ../rtl/vmpeg/fma/*.sv  ../rtl/vmpeg/fmv/*.sv  \
     tg68kdotc_verilog_wrapper.v ur6805.v

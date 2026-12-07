@@ -12,7 +12,7 @@ analyze: firmware.elf
 firmware.mem: firmware.bin
 	xxd -p -c4 firmware.bin firmware.mem
 	wc firmware.mem
-	cp firmware.mem ../../rtl/mpeg/fma/firmware.mem
+	cp firmware.mem ../../rtl/vmpeg/fma/firmware.mem
 
 firmware.bin: firmware.elf
 	$(TOOLCHAIN_PREFIX)objcopy -O binary $< $@

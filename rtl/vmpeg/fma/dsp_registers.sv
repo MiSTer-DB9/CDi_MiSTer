@@ -1,6 +1,6 @@
 `timescale 1 ns / 1 ps
 
-`include "../util.svh"
+`include "vmpeg_util.svh"
 
 // LUT derived from 10^(dezibel/20)*256 in localc
 // Before rounding to integer, a factor of 9/16 is applied to match

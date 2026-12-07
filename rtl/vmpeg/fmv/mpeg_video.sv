@@ -1,5 +1,5 @@
 `timescale 1 ns / 1 ps
-`include "../util.svh"
+`include "vmpeg_util.svh"
 
 module mpeg_video (
     input clk30,

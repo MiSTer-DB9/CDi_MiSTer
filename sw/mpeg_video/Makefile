@@ -15,13 +15,13 @@ firmware.mem: firmware.bin
 	objcopy -I binary -O binary --reverse-bytes=4 firmware.bin firmware_swap.bin
 	xxd -p -c4 firmware_swap.bin firmware.mem
 	wc firmware.mem
-	cp firmware.mem ../../rtl/mpeg/fmv/firmware.mem
+	cp firmware.mem ../../rtl/vmpeg/fmv/firmware.mem
 
 firmware2.mem: firmware2.bin
 	objcopy -I binary -O binary --reverse-bytes=4 firmware2.bin firmware2_swap.bin
 	xxd -p -c4 firmware2_swap.bin firmware2.mem
 	wc firmware2.mem
-	cp firmware2.mem ../../rtl/mpeg/fmv/firmware2.mem
+	cp firmware2.mem ../../rtl/vmpeg/fmv/firmware2.mem
 
 firmware.bin: firmware.elf
 	$(TOOLCHAIN_PREFIX)objcopy -O binary $< $@
