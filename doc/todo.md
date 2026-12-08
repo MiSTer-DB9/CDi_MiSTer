@@ -1,19 +1,12 @@
 # TODOs and known issues
 
 * Implement optional 50/15 µsec emphasis for ADPCM (and CDDA?)
-* Random hang of playback controls in Addams Family Disc 2. Movie still playing. Sudden rainbow colors.
-    * Reproduced by frequently pausing and resuming
-    * No regression. Always present since 251123
-    * Can be reproduced on cdiemu as well
-    * Issue is difficult to reproduce on mame0289-1072-gf43983b62ed
 * Randomly no audio in Mad Dog McCree? Unclear reproduction
 * Check random audio video out of sync (e.g. Mad Dog McCree)
 * Frequency response of CDIC and MPEG audio output might not be 100% accurate
 * Add support for an emulated Peacekeeper Revolver Light Gun
 * Regression of "Historia del Arte Español" (working in DVC rc2)
     * Blank video?
-* Fix Christmas Crisis bonus ride
-    * Might still stutter. Analysis required.
 * "Mutant Rampage - Bodyslam" has a tendency to freeze?
 * "The Last Bounty Hunter", "Drug Wars", "Mad Dog 2", "Who Shot Johnny Rock?" have regressions (works in rc2)?
 * "Crime Patrol" has video glitches?
@@ -22,7 +15,6 @@
 * "The Secret of Nimh" (Philips Edition) has the wrong frame rate? Sometimes?
 * Leaving the cake Puzzle in 7th Guest freezes (everytime?)
 * Sound bugs on the police procedures disk?
-* Find a better solution for reducing CPU speed
 * Give a signal to the user when CPU data stalling occured
 * Find a better solution for CD data stalling (plugging USB devices)
     * PSX core seems to halt the whole machine to avoid this situation
@@ -31,7 +23,7 @@
 * Fix hang on audio track stop or change in media player
 * Cheat support?
     * Since the CD-i has a multi tasking operating system, this can only be achieved by OS9 aware memory access
-* Fix reset behaviour (Core is sometimes hanging after reset)
+* Fix reset behavior (Core is sometimes hanging after reset)
 * Find a solution for HDMI resyncs when interlacing is activated
 * Check compatibility with CDs that have track index 2 as opposed to the usual 0 and 1
     * Possible discs? "Philips CDI Format Test Disc 1 (Europe)" and a disc by Zeneca Pharmaceuticals Group, "An Interactive Medical Program"

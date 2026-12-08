@@ -328,12 +328,19 @@ class CDi {
         write_bmp_frames = true;
     }
 
+    void EnableVmpegAudioCapture() {
+        capture_vmpeg_audio = true;
+        printf("AV start ticks=%lu samples=0\n", time30mhz);
+    }
+
   private:
     RiscVStackAnalyzer worker_stack_analysis;
     RiscVStackAnalyzer decoder_stack_analysis;
 
     FILE *f_audio_left{nullptr};
     FILE *f_audio_right{nullptr};
+    bool capture_vmpeg_audio{false};
+    uint64_t captured_audio_samples{0};
     FILE *f_fma{nullptr};
     FILE *f_fma_mp2{nullptr};
 
@@ -422,7 +429,10 @@ class CDi {
         }
 
         bool Load(VerilatedRestore &os) {
-            os >> version >> image_path >> time30mhz >> tracetime;
+            os >> version;
+            if (version != kVersion && version != 3)
+                return false;
+            os >> image_path >> time30mhz >> tracetime;
             os >> frame_index >> fmv_frame_cnt >> phase_accumulator;
             os >> mpeg_clk_calc_ticks30 >> mpeg_clk_calc_ticks >> pixel_index;
             os >> hps_buffer_index >> hps_nvram_backup_active >> ignore_first_hps_din;
@@ -440,11 +450,24 @@ class CDi {
                 InputEvent event{};
                 uint8_t kind;
                 os >> event.frame >> kind >> event.hold_frames >> event.analog_x >> event.analog_y >> event.save_path;
+                // Consume retired sub-frame fields from old version-3 states.
+                if (version == 3) {
+                    uint16_t discarded_line;
+                    os >> discarded_line;
+                    if (discarded_line >= height)
+                        return false;
+                }
                 if (kind > static_cast<uint8_t>(InputKind::Quit))
                     return false;
                 event.kind = static_cast<InputKind>(kind);
                 input_events.push_back(event);
             }
+            if (version == 3) {
+                uint64_t discarded_frame;
+                uint16_t discarded_line, discarded_release_line[2];
+                os >> discarded_frame >> discarded_line >> discarded_release_line[0] >> discarded_release_line[1];
+            }
+            version = kVersion;
             return true;
         }
     };
@@ -1329,9 +1352,36 @@ class CDi {
 #endif
     }
 
+    // Emulated SDRAM has no data decay. But check here, whether we are following
+    // the requirements from AllianceMemory_512M_SDRAM_Bdie_AS4C32M16SB_7TXN_6T-1826888.pdf
+    // 8192 refresh cycles/64ms
+    uint32_t refresh_window_cnt = 0;
+    uint32_t refresh_request_cnt = 0;
+    void CheckSdramRefresh() {
+        static constexpr uint32_t kMinRefreshCyclePer64ms = 8192;
+        static constexpr uint32_t k30MhzTicksPer64Ms = 1920000;
+
+        bool auto_refresh_request = !dut.SDRAM_nRAS && !dut.SDRAM_nCAS && dut.SDRAM_nWE && dut.SDRAM_CKE;
+
+        if (auto_refresh_request)
+            refresh_request_cnt++;
+        refresh_window_cnt++;
+        if (refresh_window_cnt >= k30MhzTicksPer64Ms) {
+            printf("We had %d refreshes in the last 64ms\n", refresh_request_cnt);
+
+            // This must be satisfied at all costs
+            assert(refresh_request_cnt > kMinRefreshCyclePer64ms);
+
+            refresh_window_cnt = 0;
+            refresh_request_cnt = 0;
+        }
+    }
+
     void modelstep() {
         time30mhz++;
         clock30();
+
+        CheckSdramRefresh();
 
         // These are the hps_cd_sector_cache inputs, exported by the CDIC.
         // Check immediately after its clock edge so the one-cycle valid pulse
@@ -1650,6 +1700,9 @@ class CDi {
                                      : !WriteRgbPng(filename, width, height, 4, output_image))
                     abort();
                 printf("Written video_%03d.%s\n", frame_index, write_bmp_frames ? "bmp" : "png");
+                if (capture_vmpeg_audio)
+                    printf("AV field=%u ticks=%lu samples=%lu\n", frame_index, time30mhz,
+                           captured_audio_samples);
                 // printf("We are at time30mhz=%ld\n", time30mhz);
 
                 uint32_t mpeg_frequency = mpeg_clk_calc_ticks * 30 / mpeg_clk_calc_ticks30;
@@ -1679,11 +1732,17 @@ class CDi {
         }
 
         // Simulate Audio
-        if (dut.rootp->emu__DOT__cditop__DOT__cdic_inst__DOT__sample_tick) {
-            int16_t sample_l = dut.rootp->emu__DOT__cditop__DOT__cdic_inst__DOT__adpcm__DOT__fifo_out_left;
-            int16_t sample_r = dut.rootp->emu__DOT__cditop__DOT__cdic_inst__DOT__adpcm__DOT__fifo_out_right;
+        if (capture_vmpeg_audio ? dut.rootp->emu__DOT__cditop__DOT__sample_tick44
+                                : dut.rootp->emu__DOT__cditop__DOT__cdic_inst__DOT__sample_tick) {
+            int16_t sample_l = capture_vmpeg_audio
+                                   ? dut.rootp->emu__DOT__cditop__DOT__mpeg_audio_left
+                                   : dut.rootp->emu__DOT__cditop__DOT__cdic_inst__DOT__adpcm__DOT__fifo_out_left;
+            int16_t sample_r = capture_vmpeg_audio
+                                   ? dut.rootp->emu__DOT__cditop__DOT__mpeg_audio_right
+                                   : dut.rootp->emu__DOT__cditop__DOT__cdic_inst__DOT__adpcm__DOT__fifo_out_right;
             fwrite(&sample_l, 2, 1, f_audio_left);
             fwrite(&sample_r, 2, 1, f_audio_right);
+            captured_audio_samples++;
         }
 
         if (dut.rootp->emu__DOT__cditop__DOT__vmpeg_inst__DOT__video__DOT__expose_frame_struct_adr) {
@@ -2079,6 +2138,8 @@ int main(int argc, char **argv) {
     int positional_arguments = 0;
     bool autoplay{false};
     bool write_bmp_frames{false};
+    bool cpu_starvation{false};
+    bool capture_vmpeg_audio{false};
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--events") == 0) {
@@ -2156,6 +2217,21 @@ int main(int argc, char **argv) {
             udp_port = static_cast<uint16_t>(port);
         } else if (strcmp(argv[i], "--auto") == 0) {
             autoplay = true;
+        } else if (strcmp(argv[i], "--cpu-starvation") == 0) {
+            cpu_starvation = true;
+        } else if (strcmp(argv[i], "--audio-source") == 0) {
+            if (++i == argc) {
+                fprintf(stderr, "--audio-source requires cdic or vmpeg\n");
+                return 1;
+            }
+            if (strcmp(argv[i], "cdic") == 0) {
+                capture_vmpeg_audio = false;
+            } else if (strcmp(argv[i], "vmpeg") == 0) {
+                capture_vmpeg_audio = true;
+            } else {
+                fprintf(stderr, "Invalid audio source: %s (expected cdic or vmpeg)\n", argv[i]);
+                return 1;
+            }
         } else if (strcmp(argv[i], "--bmp") == 0) {
             write_bmp_frames = true;
         } else if (strcmp(argv[i], "--help") == 0) {
@@ -2163,7 +2239,8 @@ int main(int argc, char **argv) {
                     "Usage: %s [machine] [--image path] [--auto] [--png] [--events script] [--udp port] [--load-state "
                     "file] "
                     "[--save-at-frame frame file] [--max-frames count] [--save-at-lba lba file] "
-                    "[--save-on-first-cd-access file]\n",
+                    "[--save-on-first-cd-access file] [--cpu-starvation] "
+                    "[--audio-source cdic|vmpeg] (default: cdic)\n",
                     argv[0]);
             return 0;
         } else if (positional_arguments++ == 0) {
@@ -2248,6 +2325,9 @@ int main(int argc, char **argv) {
     if (write_bmp_frames)
         machine.EnableBmpFrames();
 
+    if (capture_vmpeg_audio)
+        machine.EnableVmpegAudioCapture();
+
     if (event_script && !machine.ReplaceInputEventsFromScript(event_script))
         return 1;
     if (udp_port && !machine.EnableUdpInput(udp_port))
@@ -2258,6 +2338,11 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Autoplay enabled!\n");
     } else {
         fprintf(stderr, "Autoplay disabled!\n");
+    }
+
+    if (cpu_starvation) {
+        machine.dut.rootp->emu__DOT__config_disable_cpu_starve = 0;
+        fprintf(stderr, "CPU starvation enabled for this run\n");
     }
 
     while (status == 0 && !Verilated::gotFinish()) {

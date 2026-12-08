@@ -41,7 +41,8 @@ module mpeg_video (
     output bit event_buffer_underflow,
     output bit event_picture_starts_display,
     output picture_selected,
-    output window_scan_started,
+    output event_picture_status,
+    output event_end_of_display,
     output event_last_picture_starts_display,
     output bit event_first_intra_frame_gop_starts_display,
     output bit event_first_intra_frame_seq_starts_display,
@@ -279,8 +280,9 @@ module mpeg_video (
         event_buffer_underflow <= 0;
 
         if (clear_fifo || reset_dsp_enabled) begin
-            display_dts_desync_q  <= 0;
+            display_dts_desync_q <= 0;
             keep_synchronizer_cnt <= 0;
+            event_buffer_underflow_armed <= 0;
         end else if (frame_period_tick) begin
             last_display_latch_dclk <= dclk;
             assert (dts_fifo_valid);
@@ -324,7 +326,9 @@ module mpeg_video (
             end
         end
 
-        if (playback_active && !playback_active_delayed) event_buffer_underflow_armed <= 1;
+        if (!clear_fifo && !reset_dsp_enabled &&
+            ((playback_active && !playback_active_delayed) || single_step))
+            event_buffer_underflow_armed <= 1;
 
         // This might look overcomplicated but is a fix for a graphical menu bug in "Uncover featuring Tatjana".
         // On real hardware, the last frame of the menu clips is never shown
@@ -335,7 +339,7 @@ module mpeg_video (
         // It is noticable that with every run, a PIC still occurs after mv_abort() induced by BUF. This is an indication
         // that these 2 IRQs a very near together, resulting into 2 seperate events sent from the OS9 kernel.
         // If BUF is too early the game will call mv_abort() resulting into FMV_IER being disabled and having no last PIC event.
-        if (playback_active && event_buffer_underflow_armed && pictures_in_output_fifo <= 1 && latch_frame_until_vblank && hsync_cnt == 4'hb && pictures_in_mpeg_decoder < 2 && pictures_in_input_fifo <= 1)begin
+        if (!clear_fifo && !reset_dsp_enabled && (playback_active || selected_step) && event_buffer_underflow_armed && pictures_in_output_fifo <= 1 && latch_frame_until_vblank && hsync_cnt == 4'hb && pictures_in_mpeg_decoder < 2 && pictures_in_input_fifo <= 1)begin
             event_buffer_underflow <= 1;
             event_buffer_underflow_armed <= 0;
         end
@@ -956,7 +960,34 @@ module mpeg_video (
         .flag_out_clk_b(just_decoded_commit_clk30)
     );
 
+    // Replicate oddities of the VMPEG hardware
+    // - A one-picture normal-play fixture displays without PIC/PICSZ
+    // Step reports status without EOD. Window consumption remains independent.
+    // Measured on the real card with Uncover t01 and moving-window controls.
+    bit status_picture_seen, status_primed;
+    bit scheduled_step, selected_step, selected_reports_status, selected_was_step;
+    wire report_selected_metadata = latch_frame_for_display && (status_primed || selected_step);
+    assign event_picture_status = event_picture_starts_display && selected_reports_status;
+    assign event_end_of_display = event_last_picture_starts_display && selected_reports_status && !selected_was_step;
+    always_ff @(posedge clk30) begin
+        if (reset_dsp_enabled || clear_fifo) begin
+            status_picture_seen <= 0;
+            status_primed <= 0;
+            selected_reports_status <= 0;
+            selected_was_step <= 0;
+        end else begin
+            if (picture_added_in_input_fifo) begin
+                status_picture_seen <= 1;
+                if (status_picture_seen) status_primed <= 1;
+            end
+            if (latch_frame_for_display) begin
+                selected_reports_status <= status_primed || selected_step;
+                selected_was_step <= selected_step;
+            end
+        end
+    end
     bit single_step_latch;
+    planar_yuv_s selected_status_frame;
     bit frame_period_tick;
 
     // 24' is required to fix math problem on Verilator
@@ -999,6 +1030,8 @@ module mpeg_video (
 
         if (reset_dsp_enabled) begin
             single_step_latch <= 0;
+            scheduled_step <= 0;
+            selected_step <= 0;
             latch_frame_until_vsync <= 0;
             playback_active_delayed <= 0;
         end else if (single_step) begin
@@ -1014,13 +1047,19 @@ module mpeg_video (
 
         if (latch_frame_for_display) begin
             latch_frame_for_display <= 0;
-            display_video_status <= for_display.video_status;
-            display_timecode <= for_display.timecode;
-            display_frameperiod_rawhdr <= for_display.frameperiod_rawhdr;
-            display_width <= for_display.width;
-            display_height <= for_display.height;
+            selected_status_frame <= for_display;
             first_intra_frame_of_gop_clk30 <= for_display.first_intra_frame_of_gop;
             first_intra_frame_of_seq_clk30 <= for_display.first_intra_frame_of_seq;
+        end
+
+        // BUF precedes PIC; keep the prior PICSZ until PIC is reported.
+        // The selected frame's pixels and window consumption are independent.
+        if (event_picture_status) begin
+            display_video_status <= selected_status_frame.video_status;
+            display_timecode <= selected_status_frame.timecode;
+            display_frameperiod_rawhdr <= selected_status_frame.frameperiod_rawhdr;
+            display_width <= selected_status_frame.width;
+            display_height <= selected_status_frame.height;
         end
 
         if (just_decoded_commit_clk30) begin
@@ -1047,8 +1086,8 @@ module mpeg_video (
         if (latch_frame_until_vblank && !vblank && vblank_q1 && vblank_q2) begin
             latch_frame_until_vblank <= 0;
             event_picture_starts_display <= 1;
-            event_first_intra_frame_gop_starts_display <= first_intra_frame_of_gop_clk30;
-            event_first_intra_frame_seq_starts_display <= first_intra_frame_of_seq_clk30;
+            event_first_intra_frame_gop_starts_display <= first_intra_frame_of_gop_clk30 && selected_reports_status;
+            event_first_intra_frame_seq_starts_display <= first_intra_frame_of_seq_clk30 && selected_reports_status;
             event_last_picture_starts_display <= !for_display_valid && pictures_in_mpeg_decoder==0;
         end
 
@@ -1056,7 +1095,8 @@ module mpeg_video (
             latch_frame_until_vsync <= 0;
 
             if (for_display_valid) begin
-                latch_frame_for_display  <= 1;
+                selected_step <= scheduled_step;
+                latch_frame_for_display <= 1;
                 latch_frame_until_vblank <= 1;
             end
         end
@@ -1077,9 +1117,8 @@ module mpeg_video (
             if (playback_frame_cnt >= frame_period_top) begin
                 playback_frame_cnt <= 0;
 
-                // TODO Why Check for a frame period again? Why should it bit that low?
-                // It doesn't hurt to check though...
-                if (frame_period > 1200) begin
+                if (frame_period != 0) begin
+                    scheduled_step <= 0;
                     latch_frame_until_vsync <= 1;
                     playback_active_delayed <= playback_active;
                     frame_period_tick <= for_display_valid;
@@ -1092,6 +1131,7 @@ module mpeg_video (
 
         if (single_step_latch && for_display_valid && !vsync && vsync_q) begin
             single_step_latch <= 0;
+            scheduled_step <= 1;
             latch_frame_until_vsync <= 1;
         end
     end
@@ -1149,7 +1189,6 @@ module mpeg_video (
         .reset,
         .ddrif(player_ddr),
         .vidout,
-        .window_scan_started,
         .vcd_pixel_clock,
         .debug_activate_vcd_filter,
         .hsync,
@@ -1168,4 +1207,58 @@ module mpeg_video (
         .invalidate_latched_frame(reset_persistent_storage_clk_mpeg),
         .show_on_next_video_frame(show_on_next_video_frame_clkddr)
     );
+
+`ifdef VERILATOR
+    // Simulation-only observations consumed by the SIL cadence/window checks.
+    // These counters and records never participate in playback decisions.
+    longint unsigned cadence_cycle = 0;
+    longint unsigned cadence_field = 0;
+    longint unsigned cadence_picture = 0;
+    bit [28:0] cadence_y;
+    bit [31:0] cadence_timecode;
+    bit [7:0] cadence_status;
+    bit cadence_reset_q = 0;
+    bit cadence_active_q = 0;
+
+    task automatic cadence_record(input string kind);
+        $display(
+            "FMV_CADENCE kind=%s cycle=%0d field=%0d picture=%0d y=%0d timecode=%0d status=%0d active=%0d sync=%0d slow=%0d valid=%0d input=%0d decoder=%0d output=%0d dts_valid=%0d dts=%0d dclk=%0d error=%0d correction=%0d period=%0d top=%0d count=%0d player_y=%0d player_timecode=%0d player_status=%0d visible=%0d display_x=%0d display_y=%0d crop_x=%0d crop_y=%0d player_width=%0d player_height=%0d window_width=%0d window_height=%0d",
+            kind, cadence_cycle, cadence_field, cadence_picture, cadence_y, cadence_timecode,
+            cadence_status, playback_active, synchronous_playback, slow_motion, for_display_valid,
+            pictures_in_input_fifo, pictures_in_mpeg_decoder, pictures_in_output_fifo,
+            dts_fifo_out_valid_dts, $signed(dts_fifo_out), $signed(dclk),
+            $signed(display_dts_desync), $signed(display_dts_desync_q), frame_period,
+            frame_period_top, playback_frame_cnt, frameplayer.latched_frame.y_adr,
+            frameplayer.latched_frame.timecode, frameplayer.latched_frame.video_status,
+            frameplayer.fetch_and_show_frame_clkvideo, display_offset_x, display_offset_y,
+            window_offset_x, window_offset_y, frameplayer.latched_frame.width,
+            frameplayer.latched_frame.height, window_width, window_height);
+    endtask
+
+    always @(posedge clk30) begin
+        cadence_cycle = cadence_cycle + 1;
+        if (!vsync && vsync_q) begin
+            cadence_field = cadence_field + 1;
+            cadence_record("field");
+        end
+        if (!vblank && vblank_q1) cadence_record("scan");
+        if (reset_dsp_enabled || clear_fifo) begin
+            if (!cadence_reset_q) cadence_record("reset");
+        end else begin
+            if (playback_active != cadence_active_q) cadence_record("active");
+            if (frame_period_tick) cadence_record("tick");
+            if (latch_frame_for_display) begin
+                cadence_picture = cadence_picture + 1;
+                cadence_y = for_display.y_adr;
+                cadence_timecode = for_display.timecode;
+                cadence_status = for_display.video_status;
+                cadence_record("select");
+            end
+            if (event_picture_starts_display) cadence_record("present");
+            if (event_buffer_underflow) cadence_record("underflow");
+        end
+        cadence_reset_q  = reset_dsp_enabled || clear_fifo;
+        cadence_active_q = playback_active;
+    end
+`endif
 endmodule
