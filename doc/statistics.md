@@ -2,8 +2,8 @@
 
 Core Utilization:
 
-    Logic utilization (in ALMs)  25,961 / 41,910 ( 62 % )
-    Total registers              29479
+    Logic utilization (in ALMs)  26,081 / 41,910 ( 62 % )
+    Total registers              29502
     Total block memory bits      2,555,356 / 5,662,720 ( 45 % )
     Total DSP Blocks             92 / 112 ( 82 % )
 
