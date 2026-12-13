@@ -2,10 +2,10 @@
 
 Core Utilization:
 
-    Logic utilization (in ALMs)  25,931 / 41,910 ( 62 % )
-    Total registers              29485
-    Total block memory bits      2,560,508 / 5,662,720 ( 45 % )
-    Total DSP Blocks             92 / 112 ( 82 % )
+    Logic utilization (in ALMs)  25,876 / 41,910 ( 62 % )
+    Total registers              29559
+    Total block memory bits      2,728,736 / 5,662,720 ( 48 % )
+    Total DSP Blocks             93 / 112 ( 83 % )
 
 Expected synthesis times with Quartus 17.0.2
 

@@ -35,8 +35,6 @@
     * The Mono I hardware has the option to mix 2x 16 bit together as single mono output.
     * To allow this, the MiSTer needs to halve the volume of a single channel to fix clipping
 * Possibly adding support for other PCBs (like Mono II)
-* Refurbish I2C for the front display and show the content as picture in picture during changes?
-    * It might not even be required at all.
 * Implement the speed setting of the 22ER9017 Touchpad
     * 22ER9021 should be enough right now
 * Integration test to confirm equal output of MPEG video during simulation vs synthesis

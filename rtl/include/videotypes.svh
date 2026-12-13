@@ -54,6 +54,13 @@ typedef struct {
     bit [9:0] active_line;
     // Always high resolution pixels, used for Region effects
     bit [9:0] active_pixel;
+
+    bit new_pixel_hires;
+
+    bit hblank;
+    bit hblank_pre1;
+    bit hblank_pre2;
+    bit hblank_pre3;
 } mcd212_hires_raster_position;
 
 `endif

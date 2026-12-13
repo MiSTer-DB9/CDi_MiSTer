@@ -72,7 +72,9 @@ module mcd212 (
     input [1:0] debug_force_video_plane,
     input config_disable_cpu_starve,
     input config_rgb888,
-    input config_crop_st
+    input config_crop_st,
+
+    output mcd212_hires_raster_position scan_pos
 
 );
 
@@ -1032,6 +1034,14 @@ module mcd212 (
     bit [9:0] active_line = 0;
     // Always high resolution pixels, used for Region effects
     bit [9:0] active_pixel = 0;
+
+    assign scan_pos.active_line = active_line;
+    assign scan_pos.active_pixel = active_pixel;
+    assign scan_pos.new_pixel_hires = new_pixel_hires;
+    assign scan_pos.hblank = hblank;
+    assign scan_pos.hblank_pre3 = hblank_vt;
+    assign scan_pos.hblank_pre2 = hblank_vt_q;
+    assign scan_pos.hblank_pre1 = hblank_vt_q2;
 
     bit [15:0] active_cursor_line;
     bit cursor_pixel;

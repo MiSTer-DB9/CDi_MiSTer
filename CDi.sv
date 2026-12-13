@@ -230,6 +230,7 @@ module emu (
         "P1O[43:42],Vertical Crop,Off,On(270),On(216);",
         "P1O[40],CLUT Bits,Original(18),24;",
         "P1O[41],Crop ST border,No,Yes;",
+        "P1O[44],Front VFD Overlay,No,Yes;",
         "P1-;",
         "P1O[26:24],Audio Mixing,Original,CDIC unmixed,VMPEG unmixed,VMPEG Left,VMPEG Right;",
 
@@ -359,6 +360,8 @@ module emu (
     wire snac_enable_infrared = 0;
     wire [2:0] config_audio_mixing = 0;
     wire [1:0] snac_mode = 0;
+    wire enable_front_vfd_overlay = 0;
+
 `else
     // !!! All status flags must be used here in order to ensure that nothing overlaps !!!
 
@@ -384,12 +387,12 @@ module emu (
     wire snac_enable_infrared = snac_mode != 0;
     wire [2:0] config_audio_mixing = status[26:24];
     wire enable_reset_on_cd_img_mount = !status[27];
+    wire enable_front_vfd_overlay = status[44];
 
     wire [1:0] ar = status[33:32];
     wire [1:0] video_freak_scale = status[35:34];
     wire [1:0] vcrop_en = status[43:42];
     wire config_crop_st = status[41];
-
 
     always_ff @(posedge clk_sys) begin
         // only change during resets
@@ -1054,6 +1057,7 @@ module emu (
         .config_auto_play,
         .config_disable_vmpeg(config_disable_vmpeg),
         .config_crop_st(config_crop_st),
+        .enable_front_vfd_overlay,
 
         .hps_rtc(hps_rtc)
     );

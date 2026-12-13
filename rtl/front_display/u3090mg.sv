@@ -2,13 +2,22 @@
 // Information only based on philips_cdi_210.pdf, the service manual of the CDi 210
 // Memory map not available, I2C protocol unknown
 // TODO reverse engineer using real CDi 210 and logic analyzer
+`include "videotypes.svh"
 
 module u3090mg (
     input clk,
 
+    // I2C
     input sda_in,
     output bit sda_out,
-    input scl
+    input scl,
+
+    // Video Overlay
+    input mcd212_hires_raster_position mcd212_scan_pos,
+    input hblank,
+    input vblank,
+    output video_en,
+    output rgb888_s vidout
 );
 
     localparam bit [6:0] SLAVE_ADR = 7'h38;
@@ -29,6 +38,35 @@ module u3090mg (
 
     bit sda_q;
     bit scl_q;
+
+    // Memory starting at 0x20
+    bit [7:0] displaymem[16];
+    bit [3:0] displaymem_write_adr;
+    bit [3:0] displaymem_read_adr;
+    bit [7:0] displaymem_read_q;
+
+    // If true, shiftreg is usable
+    wire i2c_shiftreg_write_valid = !scl && scl_q && cnt == 8 && state == WRITE;
+
+    bit write_address_latched;
+    always_ff @(posedge clk) begin
+        if (state == IDLE) begin
+            write_address_latched <= 0;
+        end else if (i2c_shiftreg_write_valid && !write_address_latched) begin
+            write_address_latched <= 1;
+            displaymem_write_adr  <= shiftreg[3:0];
+        end else if (i2c_shiftreg_write_valid && write_address_latched) begin
+            displaymem_write_adr <= displaymem_write_adr + 1;
+        end
+
+    end
+
+    always_ff @(posedge clk) begin
+        if (i2c_shiftreg_write_valid && write_address_latched) begin
+            displaymem[displaymem_write_adr] <= shiftreg;
+        end
+        displaymem_read_q <= displaymem[displaymem_read_adr];
+    end
 
     always_ff @(posedge clk) begin
         sda_q <= sda;
@@ -55,7 +93,7 @@ module u3090mg (
                     end
 
                     if (!scl && scl_q && cnt == 8) begin
-                        // $display("-- I2C Adr %x rw %d", shiftreg[7:1], shiftreg[0]);
+                        $display("-- I2C Adr %x rw %d", shiftreg[7:1], shiftreg[0]);
 
                         if (shiftreg[7:1] == SLAVE_ADR) begin
                             sda_out <= 0;  // ACK
@@ -67,7 +105,7 @@ module u3090mg (
                         state <= shiftreg[0] ? READ : WRITE;
 
                         shiftreg <= 8'hff;
-                        // $display("-- I2C DATA %x rw %d", shiftreg[7:1]);
+                        $display("-- I2C DATA %x rw %d", shiftreg[7:1], shiftreg[0]);
 
                         cnt <= 0;
                     end
@@ -81,7 +119,7 @@ module u3090mg (
                     end
 
                     if (!scl && scl_q && cnt == 8) begin
-                        // $display("-- I2C DATA %x rw %d", shiftreg[7:1], shiftreg[0]);
+                        $display("-- I2C DATA %x rw %d", shiftreg[7:1], shiftreg[0]);
                         cnt <= 0;
                         shiftreg <= 8'hff;
                     end
@@ -94,7 +132,8 @@ module u3090mg (
                     end
 
                     if (!scl && scl_q && cnt == 8) begin
-                        // $display("-- I2C DATA Write %x", shiftreg[7:0]);
+                        $display("-- I2C DATA Write %x", shiftreg[7:0]);
+
                         sda_out <= 0;  // ACK
                     end
 
@@ -110,5 +149,17 @@ module u3090mg (
             endcase
         end
     end
+
+    u3090mg_display u3090mg_display (
+        .clk,
+        .ram_adr(displaymem_read_adr),
+        .ram_q  (displaymem_read_q),
+        .hblank,
+        .vblank,
+        .video_en,
+        .vidout,
+        .mcd212_scan_pos
+    );
+
 
 endmodule

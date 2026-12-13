@@ -84,6 +84,7 @@ module cditop (
     input  config_auto_play,
     input  config_disable_vmpeg,
     input  config_crop_st,
+    input  enable_front_vfd_overlay,
 
     input [64:0] hps_rtc
 );
@@ -256,7 +257,8 @@ module cditop (
         // Don't starve the CPU during DMA transfers
         .config_disable_cpu_starve(config_disable_cpu_starve || cdic_dma_ack || cdic_dma_req),
         .config_rgb888,
-        .config_crop_st
+        .config_crop_st,
+        .scan_pos(mcd212_scan_pos)
     );
     /*verilator tracing_on*/
 
@@ -396,8 +398,14 @@ module cditop (
     );
     /*verilator tracing_on*/
 
+    // Video Layers
     wire force_dvc_video = debug_force_video_plane == 2'b11;
-    assign vidout = (mcd212_vsd || force_dvc_video) ? fmv_video_out : mcd212_video_out;
+    always_comb begin
+        vidout = (mcd212_vsd || force_dvc_video) ? fmv_video_out : mcd212_video_out;
+
+        // The Front VFD overlay will overwrite everything
+        if (u3090mg_video_en && enable_front_vfd_overlay) vidout = u3090mg_vidout;
+    end
 
 `ifndef DISABLE_MAIN_CPU
     wire reset68k;
@@ -623,11 +631,20 @@ module cditop (
 
     end
 
+    mcd212_hires_raster_position mcd212_scan_pos;
+    wire u3090mg_video_en;
+    rgb888_s u3090mg_vidout;
+
     u3090mg u3090mg (
         .clk(clk30),
         .sda_in(disdat_from_uc),
         .sda_out(disdat_to_ic),
-        .scl(disclk)
+        .scl(disclk),
+        .hblank(HBlank),
+        .vblank(VBlank),
+        .video_en(u3090mg_video_en),
+        .vidout(u3090mg_vidout),
+        .mcd212_scan_pos
     );
 
     servo_hle servo (

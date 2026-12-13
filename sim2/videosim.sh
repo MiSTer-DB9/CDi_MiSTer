@@ -38,7 +38,7 @@ verilator --top-module emu -CFLAGS "-DCROP=${CROP} ${cpp_flags}" \
      "${debug_flags[@]}" \
     --cc --exe --build   \
     --build-jobs 8 videosim_top.cpp -I../rtl -I../rtl/include  \
-    ../rtl/cdic/*.sv ../rtl/*.sv ../rtl/front_display/u3090mg.sv \
+    ../rtl/cdic/*.sv ../rtl/*.sv ../rtl/front_display/*.sv \
     ../rtl/mcd212/*.sv ../rtl/slave/*.sv ../CDi.sv ../sys/gamma_corr.sv ../rtl/*.v  \
     ../rtl/vmpeg/*.v ../rtl/vmpeg/*.sv \
     ../rtl/vmpeg/fma/*.sv  ../rtl/vmpeg/fmv/*.sv  \
