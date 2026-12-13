@@ -302,6 +302,10 @@ module cditop (
 
     wire cdic_intreq;
     wire cdic_intack;
+
+    // TODO Measure SPI from SERVO during CDIC commands to be sure
+    wire cd_stop_laser_tracking;
+
     /*verilator tracing_off*/
     cdic cdic_inst (
         .clk(clk30),
@@ -328,7 +332,8 @@ module cditop (
         .cd_data,
         .cd_sector_tick,
         .cd_sector_delivered,
-        .cd_stop_sector_delivery,
+        .cd_stop_sector_delivery(cd_stop_sector_delivery),
+        .cd_stop_laser_tracking(cd_stop_laser_tracking),
         .audio_left(cdic_audio_left),
         .audio_right(cdic_audio_right),
         .sample_tick37,
@@ -352,6 +357,7 @@ module cditop (
     rgb888_s mcd212_video_out;
     linear_volume_s mpeg_dsp_volume;
 
+    /*verilator tracing_off*/
     vmpeg vmpeg_inst (
         .clk(clk30),
         .clk_mpeg,
@@ -388,6 +394,7 @@ module cditop (
         .dsp_volume(mpeg_dsp_volume),
         .ddrif
     );
+    /*verilator tracing_on*/
 
     wire force_dvc_video = debug_force_video_plane == 2'b11;
     assign vidout = (mcd212_vsd || force_dvc_video) ? fmv_video_out : mcd212_video_out;
@@ -631,9 +638,10 @@ module cditop (
         .audio_cd_in_tray,
         .cd_img_mount(cd_img_mount),
         .cd_img_mounted(cd_img_mounted),
-        .tray_is_closed
+        .tray_is_closed,
+        .cd_start_playing(cd_seek_lba_valid),
+        .cd_stop_playing(cd_stop_laser_tracking)
     );
-    /*verilator tracing_on*/
 
     always_comb begin
         slave_bus_ack = dtackslaven && !dtackslaven_q;

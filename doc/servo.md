@@ -152,7 +152,7 @@ Then a pause of 600ms
 Then a pause of 40ms
 
     MOSI 0xAA AA AA AA AA  requested by SERVO
-    MISO 0xAB AA 01 00 00
+    MISO 0xAB AA 01 00 00  Enable blinking?
 
     MOSI 0xB0 00 00 00     requested by SLAVE
     MISO 0x55 61 01 01

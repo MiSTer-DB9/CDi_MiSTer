@@ -7,21 +7,31 @@ module servo_hle (
     input audio_cd_in_tray,
     input cd_img_mount,
     input cd_img_mounted,
-    output tray_is_closed
+    output tray_is_closed,
+    input cd_start_playing,
+    input cd_stop_playing
 );
 
     enum bit [6:0] {
         IDLE,
-        PROVIDE_B0_0,
-        PROVIDE_B0_1,
-        PROVIDE_B0_2,
-        PROVIDE_B0_3,
-        PROVIDE_B0_10,
-        PROVIDE_B0_11,
-        PROVIDE_B0_12,
-        PROVIDE_B0_13,
-        PROVIDE_B0_14,
-        PROVIDE_B0_15
+        PROVIDE_B0_0,  // SLAVE requests disc status 0
+        PROVIDE_B0_1,  // SLAVE requests disc status 1
+        PROVIDE_B0_2,  // SLAVE requests disc status 2
+        PROVIDE_B0_3,  // SLAVE requests disc status 3
+
+        PROVIDE_B0_10,  // SERVO responds disc status 0 
+        PROVIDE_B0_11,  // SERVO responds disc status 1
+        PROVIDE_B0_12,  // SERVO responds disc status 2
+        PROVIDE_B0_13,  // SERVO responds disc status 3
+        PROVIDE_B0_14,  // SERVO responds disc status 4
+        PROVIDE_B0_15,  // SERVO responds disc status 5
+
+        PROVIDE_AA_00,  // SERVO responds play status 0?
+        PROVIDE_AA_01,  // SERVO responds play status 1?
+        PROVIDE_AA_02,  // SERVO responds play status 2?
+        PROVIDE_AA_03,  // SERVO responds play status 3?
+        PROVIDE_AA_04,  // SERVO responds play status 4?
+        PROVIDE_AA_05   // SERVO responds play status 5?
     } com_state = IDLE;
 
     enum bit [1:0] {
@@ -66,6 +76,15 @@ module servo_hle (
     bit [14:0] mode_fault_cnt = 0;
     bit [14:0] perform_mode_fault;
 
+    bit cd_is_playing;
+
+    // Some measurements from a 210/05
+    // AA 01 00 00 when playing the CD
+    // AA 02 00 00 when pausing the CD
+    // No indication when just seeking during playback
+    // No indication when stopping
+    wire [7:0] aa_result = cd_is_playing ? 8'h01 : 8'h02;
+
     always_comb begin
         spi.miso = 8'hff;
         perform_mode_fault = 0;
@@ -73,12 +92,16 @@ module servo_hle (
         if (com_state == IDLE && spi.write && spi.mosi == 8'hdd) begin
             // After some 0xff, the first requerst by SLAVE is 0xDD. We answer with 0xEE
             spi.miso = 8'hee;
+
+            // and also answer with AA 02 00 00 (Steady On Play Symbol outline?)
+            perform_mode_fault = 15'h2ff;
         end
 
         // verilog_format: off
         if (com_state == IDLE && spi.write && spi.mosi == 8'ha6) begin spi.miso = 8'h55; perform_mode_fault = 80; end
         if (com_state == IDLE && spi.write && spi.mosi == 8'ha7) begin spi.miso = 8'h55; perform_mode_fault = 80; end
         if (com_state == IDLE && spi.write && spi.mosi == 8'hb0) begin spi.miso = 8'h55; perform_mode_fault = 80; end
+        
         if (com_state == PROVIDE_B0_0 && spi.write) begin spi.miso = 8'h61; perform_mode_fault = 80; end
         if (com_state == PROVIDE_B0_1 && spi.write) begin spi.miso = 8'h01; perform_mode_fault = 80; end
         if (com_state == PROVIDE_B0_2 && spi.write) begin spi.miso = 8'h01; perform_mode_fault = 80; end
@@ -91,6 +114,13 @@ module servo_hle (
         if (com_state == PROVIDE_B0_12 && spi.write) begin spi.miso = 8'h00; perform_mode_fault = 80; end
         if (com_state == PROVIDE_B0_13 && spi.write) begin spi.miso = b0_result[15:8]; perform_mode_fault = 80; end
         if (com_state == PROVIDE_B0_14 && spi.write) begin spi.miso = b0_result[7:0]; perform_mode_fault = 80; end
+
+        if (com_state == PROVIDE_AA_00 && spi.write) begin spi.miso = 8'h03; perform_mode_fault = 80; end
+        if (com_state == PROVIDE_AA_01 && spi.write) begin spi.miso = 8'hAA; perform_mode_fault = 80; end
+        if (com_state == PROVIDE_AA_02 && spi.write) begin spi.miso = aa_result; perform_mode_fault = 80; end
+        if (com_state == PROVIDE_AA_03 && spi.write) begin spi.miso = 8'h00; perform_mode_fault = 80; end
+        if (com_state == PROVIDE_AA_04 && spi.write) begin spi.miso = 8'h00; perform_mode_fault = 80; end
+
         // verilog_format: on
         if (spi.write) $display("SERVO %x %x", spi.mosi, spi.miso);
     end
@@ -102,6 +132,7 @@ module servo_hle (
             quirk_force_mode_fault <= 0;
             com_state <= IDLE;
             tray_state <= CLOSED;
+            cd_is_playing <= 0;
         end else begin
             if (perform_mode_fault != 0) begin
                 mode_fault_cnt <= perform_mode_fault;
@@ -130,6 +161,9 @@ module servo_hle (
                                 else disc_state <= NO_DISC;
                                 com_state <= PROVIDE_B0_0;
                             end
+                            8'hdd: begin
+                                com_state <= PROVIDE_AA_00;
+                            end
                             default: begin
                                 // What to do here?
                             end
@@ -142,8 +176,17 @@ module servo_hle (
                         tray_state <= CLOSED;
                         quirk_force_mode_fault <= 1;
                         $display("Update of disc state");
+                    end else if (cd_start_playing && !cd_is_playing) begin
+                        com_state <= PROVIDE_AA_00;
+                        cd_is_playing <= 1;
+                        quirk_force_mode_fault <= 1;
+                        $display("Start playing");
+                    end else if (cd_stop_playing && cd_is_playing) begin
+                        com_state <= PROVIDE_AA_00;
+                        cd_is_playing <= 0;
+                        quirk_force_mode_fault <= 1;
+                        $display("Stop playing");
                     end
-
                 end
 
                 // MOSI 0xB0 00 00 00
@@ -154,13 +197,20 @@ module servo_hle (
                 PROVIDE_B0_3: if (mode_fault_cnt == 0) com_state <= PROVIDE_B0_10;
 
                 // MOSI 0xAA AA AA AA AA
-                // MISO 0x03 B0 00 02 15 to fake closed try with CD-i inside
+                // MISO 0x03 B0 00 02 15 to fake closed tray with CD-i inside
                 PROVIDE_B0_10: if (spi.write) com_state <= PROVIDE_B0_11;
                 PROVIDE_B0_11: if (spi.write) com_state <= PROVIDE_B0_12;
                 PROVIDE_B0_12: if (spi.write) com_state <= PROVIDE_B0_13;
                 PROVIDE_B0_13: if (spi.write) com_state <= PROVIDE_B0_14;
                 PROVIDE_B0_14: if (spi.write) com_state <= PROVIDE_B0_15;
                 PROVIDE_B0_15: if (mode_fault_cnt == 0) com_state <= IDLE;
+
+                PROVIDE_AA_00: if (spi.write) com_state <= PROVIDE_AA_01;
+                PROVIDE_AA_01: if (spi.write) com_state <= PROVIDE_AA_02;
+                PROVIDE_AA_02: if (spi.write) com_state <= PROVIDE_AA_03;
+                PROVIDE_AA_03: if (spi.write) com_state <= PROVIDE_AA_04;
+                PROVIDE_AA_04: if (spi.write) com_state <= PROVIDE_AA_05;
+                PROVIDE_AA_05: if (mode_fault_cnt == 0) com_state <= IDLE;
 
                 default: begin
                 end
