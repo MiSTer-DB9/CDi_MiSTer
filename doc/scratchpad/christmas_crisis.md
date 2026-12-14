@@ -19,7 +19,7 @@ There is stutter in the footage. There is stutter during gameplay. So, I made an
 I've prepared the original MPEG stream of this cutscene, one recording from my real CD-i and one from the MiSTer.
 I tried to aim for zig zag movement all the time without pausing.
 
-Then I've let AI create a tooml which extracts motion and pacing data by correlating both recordings with the original file.
+Then I've let AI create a tool which extracts motion and pacing data by correlating both recordings with the original file.
 It turns out, there is not stutter according to the algorithms. It knows the footage, I only see what is on screen.
 So there is a theory. The game jumps 12 pixels horizontally when panning around.
 The footage itself has a lot of panning by itself. So it might be possible that sometimes the panning overlaps
