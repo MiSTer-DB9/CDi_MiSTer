@@ -14,6 +14,7 @@ from PIL import Image
 
 from .cadence import read_records
 from .hardware_transition import correlation, logical_image
+from .fmv_frames import frames_and_recent
 
 APP_HASH = "bd64b07700f898dceafeb77cc58a8e0a129d54ca1e737143e517b396910689d8"
 PART_PICTURES = 125
@@ -101,15 +102,7 @@ def missing_source_pixels(actual, expected):
 
 
 def check_removal(machine, scans, frames):
-    available = {}
-    decoded = 0
-    for line in machine.stderr_path.read_text().splitlines():
-        match = re.search(r"FMV Writing .*fmv_(\d+)\.bmp", line)
-        if match:
-            decoded = int(match[1]) + 1
-        match = re.search(r"Written .*video_(\d+)\.(?:png|bmp)", line)
-        if match:
-            available[int(match[1])] = decoded
+    _, available = frames_and_recent(machine.stderr_path)
     by_frame = {r["capture_frame"]: r for r in scans}
     cache = {}
     rows = []
@@ -118,9 +111,9 @@ def check_removal(machine, scans, frames):
         actual = np.asarray(logical_image(machine.images[frame]))
         dx, dy, cx, cy = (r[k] for k in ("display_x", "display_y", "crop_x", "crop_y"))
         best = (-1, None, None)
-        for number in range(max(0, available.get(frame, 0) - 12), available.get(frame, 0)):
+        for number in available.get(frame, ([], None))[0]:
             if number not in cache:
-                with Image.open(machine.output_dir / f"fmv_{number:03d}.bmp") as image:
+                with Image.open(machine.output_dir / number) as image:
                     cache[number] = np.asarray(image.convert("RGB"))
             source = cache[number]
             if source.shape[:2] != (176, 576):

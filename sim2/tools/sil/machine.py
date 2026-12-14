@@ -6,11 +6,14 @@ from contextlib import contextmanager
 import threading
 import subprocess
 import time
+import re
 
 if __package__:
     from .eventscript import *
+    from .outcomes import ExpectedScenarioFailure, UnexpectedPass, classify_scenario
 else:
     from eventscript import *
+    from outcomes import ExpectedScenarioFailure, UnexpectedPass, classify_scenario
 
 import tempfile
 import signal
@@ -94,6 +97,49 @@ _graph_jobs = {}
 _callback_context = threading.local()
 
 
+def validate_fmv_summary(report, returncode, minimum=20):
+    summary = re.search(r"^FMV_SUMMARY matched=(\d+) different=(\d+) errors=(\d+)$",
+                        report, re.MULTILINE)
+    if returncode or not summary:
+        raise ValueError(f"FMV comparator failed (exit {returncode})")
+    matched, different, errors = map(int, summary.groups())
+    if matched < minimum or different or errors:
+        raise ValueError(f"FMV comparison: {matched} matched, {different} different, {errors} errors (minimum {minimum})")
+    return matched
+
+
+def checkpoint_fmv_history(output_dir, stderr_path, log_dir, parent_history=None):
+    """Copy the exact active elementary stream through the saved host tick."""
+    text = stderr_path.read_text(errors="replace")
+    markers = re.findall(r"FMV checkpoint trace=(\d+) bytes=(\d+)", text)
+    if len(markers) != 1:
+        return None
+    index, length = map(int, markers[0])
+    stream = output_dir / f"fmv_m1v_{index:02d}.bin"
+    if not stream.exists():
+        return None
+    data = stream.read_bytes()
+    if length > len(data):
+        return None
+    data = data[:length]
+    restarts = [(int(i), int(n)) for i, n in re.findall(
+        r"FMV restart continued trace=(\d+) bytes=(\d+)", text)]
+    if any(i == index and n > 0 for i, n in restarts):
+        return None
+    first_picture = data.find(b"\x00\x00\x01\x00")
+    sequence = data.find(b"\x00\x00\x01\xb3")
+    if index == 0 and parent_history and (sequence < 0 or (first_picture >= 0 and first_picture < sequence)):
+        if any(i == 0 for i, _ in restarts):
+            return None
+        data = Path(parent_history).read_bytes() + data
+    # A sequence end means the child must start a new stream, not append here.
+    if data.rfind(b"\x00\x00\x01\xb7") > data.rfind(b"\x00\x00\x01\x00"):
+        return None
+    history = log_dir / "fmv-checkpoint.m1v"
+    history.write_bytes(data)
+    return history
+
+
 def alloc_machine():
     with _machine_condition:
         while not _available_machines:
@@ -145,6 +191,7 @@ class Machine:
         self.images = {}
         self.result = None
         self.thread = None
+        self.fmv_checkpoint_history = None
 
     @classmethod
     def from_output_dir(cls, directory, frame_range=None):
@@ -196,6 +243,10 @@ class Machine:
         stop_on_uart=None,
         cpu_starvation=False,
         audio_source="cdic",
+        fmv_compare=False,
+        fmv_checkpoint=False,
+        fmv_context=None,
+        expected_failure=None,
     ):
         """Start a simulator asynchronously and call callback(self) on success.
 
@@ -352,6 +403,38 @@ class Machine:
                             stderr=f"see {stdout_path} and {stderr_path}",
                         )
 
+                    if fmv_checkpoint:
+                        self.fmv_checkpoint_history = checkpoint_fmv_history(
+                            video_dir, stderr_path, log_dir, fmv_context
+                        )
+
+                comparison_error = None
+                if fmv_compare and not dry_run:
+                    comparison_path = log_dir / "fmv-comparison.log"
+                    command = [sim_dir / "obj_dir" / "compare_fmv", video_dir,
+                               stderr_path, log_dir / "cpu-fmv"]
+                    if fmv_context:
+                        command.append(fmv_context)
+                    try:
+                        with comparison_path.open("w") as comparison_log:
+                            comparison = subprocess.run(command, cwd=sim_dir,
+                                stdout=comparison_log, stderr=subprocess.STDOUT,
+                                check=False, timeout=120)
+                        try:
+                            matched = validate_fmv_summary(
+                                comparison_path.read_text(errors="replace"), comparison.returncode)
+                        except ValueError as error:
+                            comparison_error = str(error)
+                        print(f"FMV comparison: {comparison_path}" + (f" — {comparison_error}" if comparison_error else f" — {matched} frames match"), flush=True)
+                    except (OSError, subprocess.TimeoutExpired) as error:
+                        comparison_error = f"FMV comparator unavailable or timed out: {error}"
+                    if comparison_error:
+                        comparison_error += f"; report: {comparison_path}"
+                    with _jobs_condition:
+                        _graph_jobs[job_id]["fmv_comparison"] = (
+                            comparison_error or f"{matched} frames match; report: {comparison_path}"
+                        )
+
                 # Hold the ID until the callback finishes analyzing its video files.
                 # Child jobs start asynchronously and can wait for an available ID.
                 with _jobs_condition:
@@ -360,19 +443,32 @@ class Machine:
                     )
                 previous_parent = getattr(_callback_context, "parent", None)
                 _callback_context.parent = job_id
+                scenario_failure = None
                 try:
-                    if self.analysis_path is None:
-                        callback(self)
-                    else:
-                        with _stdout_router.redirect(self.analysis_path):
+                    try:
+                        if self.analysis_path is None:
                             callback(self)
+                        else:
+                            with _stdout_router.redirect(self.analysis_path):
+                                callback(self)
+                    except ExpectedScenarioFailure as error:
+                        scenario_failure = error
                 finally:
                     _callback_context.parent = previous_parent
+                if not dry_run:
+                    outcome = classify_scenario(expected_failure, scenario_failure, comparison_error)
+                    with _jobs_condition:
+                        _graph_jobs[job_id]["status"] = outcome
+                        if scenario_failure:
+                            _graph_jobs[job_id]["error"] = str(scenario_failure)
             except BaseException as error:
                 # A child's dry-run error already identifies its failing graph node.
                 if not isinstance(error, SilJobError):
                     with _jobs_condition:
-                        _graph_jobs[job_id].update(status="failed", error=str(error))
+                        _graph_jobs[job_id].update(
+                            status="unexpected_pass" if isinstance(error, UnexpectedPass) else "failed",
+                            error=str(error),
+                        )
                 # Dry runs execute synchronously, so a bad child stops its parent
                 # callback immediately instead of disappearing into a worker thread.
                 if dry_run:

@@ -10,6 +10,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 from PIL import Image
 
 from .hardware_transition import logical_image
+from .fmv_frames import frames_and_recent
 
 
 def measure(video_dir, stderr_path, reference_path, frames=None):
@@ -24,8 +25,8 @@ def measure(video_dir, stderr_path, reference_path, frames=None):
         expected[identity] = crop
 
     @lru_cache(maxsize=24)
-    def source_windows(number):
-        path = video_dir / f"fmv_{number:03d}.bmp"
+    def source_windows(name):
+        path = video_dir / name
         if not path.exists():
             return None
         data = path.read_bytes()
@@ -38,23 +39,13 @@ def measure(video_dir, stderr_path, reference_path, frames=None):
         norms = np.sqrt((centered * centered).sum(axis=(1, 2)))
         return centered, norms, sha256(data).hexdigest()
 
-    decoded = 0
+    _, recent = frames_and_recent(stderr_path)
     records = []
     unmatched = 0
-    for line in stderr_path.read_text().splitlines():
-        picture = re.search(r"FMV Writing .*fmv_(\d+)\.bmp", line)
-        if picture:
-            decoded = int(picture[1]) + 1
-        capture = re.search(r"Written .*video_(\d+)\.(png|bmp)", line)
-        if not capture:
-            continue
-        frame = int(capture[1])
+    for frame, (names, extension) in recent.items():
         if frames and not frames[0] <= frame <= frames[1]:
             continue
-        candidates = [
-            (number, source_windows(number))
-            for number in range(max(0, decoded - 12), decoded)
-        ]
+        candidates = [(name, source_windows(name)) for name in names]
         # Boot/intro frames cannot contain any of the measured pan pictures.
         # Their canvas need not have the game's black padding used below.
         if not any(
@@ -62,7 +53,7 @@ def measure(video_dir, stderr_path, reference_path, frames=None):
         ):
             unmatched += 1
             continue
-        logical = logical_image(video_dir / f"video_{frame:03d}.{capture[2]}")
+        logical = logical_image(video_dir / f"video_{frame:03d}.{extension}")
         target = np.asarray(logical.convert("L"), dtype=np.float32)[90:130, 40:100]
         target = target - target.mean()
         target_norm = np.sqrt((target * target).sum())
