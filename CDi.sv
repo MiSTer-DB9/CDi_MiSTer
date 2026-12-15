@@ -273,10 +273,10 @@ wire  [15:0] db9_remap_din;
 // [MiSTer-DB9 END]
 // [MiSTer-DB9 BEGIN] - DB9 remap factory default (used until Main_MiSTer streams UIO 0xFD)
 // Derived from CONF_STR J1, same rule as db9_map.cpp; lets the core work on a stock MiSTer binary.
-// DB15:  B1=A, B2=B, B1+B2=C
-// DB9MD: B1=A, B2=B, B1+B2=C
-wire  [35:0] db9_remap_default_db15  = 36'hFFFFFF654;
-wire  [35:0] db9_remap_default_db9md = 36'hFFFFFF654;
+// DB15:  B1=A, B2=B, B1+B2=C, Alt B1=D
+// DB9MD: B1=A, B2=B, B1+B2=C, Alt B1=X
+wire  [35:0] db9_remap_default_db15  = 36'hFFFFF7654;
+wire  [35:0] db9_remap_default_db9md = 36'hFFFFF7654;
 // [MiSTer-DB9 END]
 joydb joydb (
   .clk             ( CLK_JOY         ),
@@ -317,7 +317,7 @@ assign USER_OUT[7] = USER_OUT_DRIVE[7]; // DB9 8th pin; USER_OUT[6:0] driven by 
     // Direct mapping: [3:0]=UDLR, [4]=A/B1, [5]=B/B2, [6]=C/B1+B2
     // [MiSTer-DB9 BEGIN] - DB9/SNAC8 support: joystick mux with OSD guard
     wire [15:0] JOY0 = joydb_1ena ?
-        (OSD_STATUS ? 16'b0 : joydb_1_mapped[6:0])
+        (OSD_STATUS ? 16'b0 : joydb_1_mapped[7:0])
         : JOY0_USB;
     // [MiSTer-DB9 END]
 
@@ -1175,7 +1175,7 @@ assign USER_OUT[7] = USER_OUT_DRIVE[7]; // DB9 8th pin; USER_OUT[6:0] driven by 
         .cd_sector_tick(cd_sector_tick),
         .cd_sector_delivered(cd_sector_delivered),
 
-        .cd_img_mount(cd_img_mount),
+        .cd_img_mount  (cd_img_mount),
         .cd_img_mounted(cd_img_mounted),
         .tray_is_closed,
 
@@ -1195,7 +1195,7 @@ assign USER_OUT[7] = USER_OUT_DRIVE[7]; // DB9 8th pin; USER_OUT[6:0] driven by 
 
 
     assign CLK_VIDEO = clk_sys;
-    assign CE_PIXEL = ce_pix;
+    assign CE_PIXEL  = ce_pix;
 `ifdef VERILATOR
     // when the videofreak is not used.
     assign video_de = ~(HBlank | VBlank);
