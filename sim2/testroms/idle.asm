@@ -7,5 +7,25 @@ vector:
 	dc.l main
 
 main:
-	bra main
+
+endless:
+	bra endless
+
+illegal_instruction:
+	bra illegal_instruction
+
+zero_divide:
+	bra zero_divide
+
+bus_error:
+	bra bus_error
+
+address_error:
+	bra address_error
+
+
+
+
+
+
 

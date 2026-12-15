@@ -9,8 +9,11 @@ typedef struct {
     bit first_intra_frame_of_seq;
     bit [10:0] width;
     bit [8:0] height;
-    bit [7:0] tempref;
+    bit [10:0] luma_width;
+    bit [9:0] chroma_width;
+    bit [7:0] video_status;  // tempref and picture type
     bit [31:0] timecode;
+    bit [7:0] frameperiod_rawhdr;
 } planar_yuv_s;
 
 typedef struct packed {

@@ -58,6 +58,20 @@ module scc68070 (
     wire internal_nWr;
     bit clkena_in  /*verilator public_flat_rd*/;
 
+`ifdef VERILATOR
+    // Simulation-only: clkena_in is TG68K's existing bus-stall enable.
+    // Sampling it on the falling edge produces a stable clock gate for the
+    // next rising edge.  Hardware synthesis retains the direct clk below.
+    bit  tg68k_clock_enable = 1'b1;
+    wire tg68k_clk = clk & tg68k_clock_enable;
+    always_ff @(negedge clk or posedge reset) begin
+        if (reset) tg68k_clock_enable <= 1'b1;
+        else tg68k_clock_enable <= clkena_in;
+    end
+`else
+    wire tg68k_clk = clk;
+`endif
+
     struct packed {
         bit int1_pir;
         bit [2:0] int1n_ipl;
@@ -93,11 +107,13 @@ module scc68070 (
         bit reserved;
     } timer_status_register;
 
-
     bit [15:0] internal_data_in;
 
-    // UART is from 0x1008 to 0x100D
-    wire soc_periph = internal_addr[31];
+    // According to the datasheet, the access is internal if
+    // SUPERVISOR==1 && A[31:30]==2'b10;
+    // everything else is external
+    // Supervisor mode can be extracted using FC2
+    wire soc_periph = internal_addr[31:30] == 2'b10 && fc[2];
 
     wire internal_lds = !internal_LDSn;
     wire internal_uds = !internal_UDSn;
@@ -201,13 +217,13 @@ module scc68070 (
 
     /*verilator tracing_off*/
     tg68kdotc_verilog_wrapper tg68 (
-        .clk(clk),
+        .clk(tg68k_clk),
         .nReset(!reset),
         .clkena_in(clkena_in),
         .data_in(internal_data_in),
         .IPL(~ipl),
         .IPL_autovector(autovector_q),
-        .berr(bus_err),
+        .berr(bus_err && !irq_ack),
         .addr_out(internal_addr),
         .FC(fc),
         .data_write(data_out),
@@ -256,8 +272,8 @@ module scc68070 (
 
     bit [15:0] timer_reload_register  /*verilator public_flat_rd*/;
     bit [15:0] timer0  /*verilator public_flat_rd*/;
-    bit [15:0] timer1;
-    bit [15:0] timer2;
+    bit [15:0] timer1;  // unused in the CD-i
+    bit [15:0] timer2;  // unused in the CD-i
 
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -315,7 +331,8 @@ module scc68070 (
                 lir.int1n_ipl <= data_out[6:4];
             end
 
-            if (debug_print_active) begin
+            if (debug_print_active && !req1 && !req2) begin
+                // Avoid printing DMA access
                 if (memory_access && !write_strobe && !reset) begin
                     $display("CPU Read Access %x %x", internal_addr, internal_data_in);
                 end

@@ -9,7 +9,6 @@
 
 module cdic (
     input clk,
-    input clk_audio,
     input reset,
 
     // CPU interface
@@ -64,6 +63,10 @@ module cdic (
     bit [15:0] audio_channel_register = 0;
 
     bit [15:0] command_register = 0;
+
+    // Set when writing 1 to data_buffer_register[15]
+    // Reset after the command was accepted
+    bit execute_command = 0;
 
     // DBUF @ 303FFE
     // Bit 0 is toggled on every received sector and
@@ -172,7 +175,6 @@ module cdic (
     bit [12:0] mem_cd_audio_addr;  // Address for CDIC memory
     bit mem_cd_audio_rd;
     bit mem_cd_audio_ack;
-    bit mem_cd_audio_ack_q;
 
     header_submode_s header_submode;
     header_coding_s header_coding;
@@ -187,14 +189,15 @@ module cdic (
     bit [15:0] header_timecode1;  // For inserting the timecode after reception
     bit [15:0] header_timecode2;  // For inserting the timecode after reception
 
-    wire signed [15:0] adpcm_left  /*verilator public_flat_rd*/;
-    wire signed [15:0] adpcm_right  /*verilator public_flat_rd*/;
+    wire signed [15:0] adpcm_left  /* verilator public_flat_rd */;
+    wire signed [15:0] adpcm_right  /* verilator public_flat_rd */;
 
     assign audio_left  = adpcm_left;
     assign audio_right = adpcm_right;
 
     bit  audio_start_playback  /*verilator public_flat_rd*/;
     bit  audio_stop_playback;
+    bit  audio_abort_playback;
     wire audio_playback_active  /*verilator public_flat_rd*/;
     wire finished_audio_buffer_playback;
     wire decoder_disable_audiomap;
@@ -208,11 +211,12 @@ module cdic (
         .mem_data(mem_cdic_readout),
         .mem_rd(mem_cd_audio_rd),
         .mem_ack(mem_cd_audio_ack),
-        .mem_ack_q(mem_cd_audio_ack_q),
 
         .start_playback(audio_start_playback),
         .stop_playback(audio_stop_playback),
+        .abort_playback(audio_abort_playback),
         .cdda_mode(read_cdda),
+        .last_refreshed_buffer(data_buffer_register[0]),
         .playback_active(audio_playback_active),
         .finished_buffer_playback(finished_audio_buffer_playback),
         .decoder_disable_audiomap(decoder_disable_audiomap),
@@ -231,7 +235,8 @@ module cdic (
     bit write_timecode1 = 0;
     bit write_timecode2 = 0;
 
-    bit [1:0] spin_down_cnt = 0;
+    bit [2:0] xbuf15_set_cnt = 0;
+    bit [2:0] dbuf15_reset_cnt = 0;
 
     always_comb begin
         reset_write_timecode1 = 0;
@@ -261,10 +266,6 @@ module cdic (
         end
     end
 
-    always_ff @(posedge clk) begin
-        if (reset) mem_cd_audio_ack_q <= 0;
-        else mem_cd_audio_ack_q <= mem_cd_audio_ack;
-    end
     wire access = cs && (uds || lds);
 
     struct packed {
@@ -296,13 +297,18 @@ module cdic (
     end
 
     // Subcode Q data is added at the end of the raw sector data
-    localparam bit [14:0] kWordsPerSubcodeFrame = 12;
+    // The 12 bytes are mapped to 12 words
+    localparam bit [14:0] kWordsPerSubcodeQFrame = 12;
+
+    // Subcode RSTUVW data is written to the data buffers when CDDA mode is in use
+    // The 96 bytes are mapped to 96 words
+    localparam bit [14:0] kWordsPerSubcodeRWFrame = 96;
 
     // 2352 bytes per sector. Always.
     localparam bit [14:0] kCdSectorSize = 2352;
 
     // Total number of words, the CDIC will provide per requested sector
-    localparam bit [14:0] kWordsPerSector = kWordsPerSubcodeFrame + kCdSectorSize / 2;
+    localparam bit [14:0] kWordsPerSector = kCdSectorSize / 2 + kWordsPerSubcodeRWFrame + kWordsPerSubcodeQFrame;
 
     // Index of word in CD sector. Useful for selecting specific words
     bit [14:0] sector_word_index = 0;
@@ -330,7 +336,9 @@ module cdic (
     end
 `endif
 
-    assign intreq = (x_buffer_register[15] & data_buffer_register[14]) | audio_buffer_register[15];
+    assign intreq = (x_buffer_register[15] & data_buffer_register[14]) |
+                    (audio_buffer_register[15] & audio_control_register[13]);
+
     assign req = dma_control_register[15];
 
     localparam kSectorHeader_Mode = 15 / 2;  // Low Byte
@@ -351,6 +359,7 @@ module cdic (
 
         audio_start_playback <= 0;
         audio_stop_playback <= 0;
+        audio_abort_playback <= 0;
 
         if (reset_write_timecode1) write_timecode1 <= 0;
         if (reset_write_timecode2) write_timecode2 <= 0;
@@ -358,6 +367,7 @@ module cdic (
         if (reset) begin
             data_target_buffer <= 0;
             audio_target_buffer <= 0;
+            execute_command <= 0;
             bus_ack <= 0;
             time_register <= 0;
             command_register <= 0;
@@ -385,7 +395,8 @@ module cdic (
             fail_too_much_data <= 0;
             write_timecode1 <= 0;
             write_timecode2 <= 0;
-            spin_down_cnt <= 0;
+            xbuf15_set_cnt <= 0;
+            dbuf15_reset_cnt <= 0;
         end else begin
             if (mem_cd_hps_we) begin
                 cd_data_target_adr <= cd_data_target_adr + 1;
@@ -397,12 +408,22 @@ module cdic (
                 write_timecode2 <= !read_raw;
             end
 
-            if (spin_down_cnt != 0 && cd_sector_tick) begin
-                spin_down_cnt <= spin_down_cnt - 1;
-                if (spin_down_cnt == 1) x_buffer_register[15] <= 1'b1;
+            if (xbuf15_set_cnt != 0 && cd_sector_tick) begin
+                xbuf15_set_cnt <= xbuf15_set_cnt - 1;
+                if (xbuf15_set_cnt == 1) x_buffer_register[15] <= 1'b1;
             end
 
-            if (cd_data_valid && cd_reading_active) begin
+            if (dbuf15_reset_cnt != 0 && cd_sector_tick) begin
+                dbuf15_reset_cnt <= dbuf15_reset_cnt - 1;
+                if (dbuf15_reset_cnt == 1) data_buffer_register[15] <= 0;
+            end
+
+
+            if (cd_data_valid && cd_reading_active && use_sector_data) begin
+                // In case seeking simulation is disabled, we need to reset it here
+                data_buffer_register[15] <= 0;
+                dbuf15_reset_cnt <= 0;
+
                 sector_word_index <= sector_word_index + 1;
 
                 // Reading Order of MODE2 Header Information
@@ -515,15 +536,22 @@ module cdic (
                 if (read_raw && sector_word_index == 1176) begin
                     cd_data_target_adr <= !data_target_buffer ? 13'h992 : 13'h492;
                 end
+
+                // Move target address to write the RW subchannel data next
+                if (read_raw && sector_word_index == 1176 + 12) begin
+                    cd_data_target_adr <= !data_target_buffer ? 13'h500 : 13'h000;
+                end
             end
 
-            // Audio map finished? Cause an IRQ to inform the CPU
-            if (finished_audio_buffer_playback && audio_control_register[13]) begin
+            // Audio buffer finished? Set highest bit of the audio buffer register
+            if (finished_audio_buffer_playback) begin
                 audio_buffer_register[15] <= 1;
             end
 
             if (decoder_disable_audiomap) begin
+                // Indicate 0xff coding with bit 0
                 audio_control_register[0]  <= 1;
+                // Also reset the "Playback enable" bit
                 audio_control_register[11] <= 0;
             end
 
@@ -580,12 +608,8 @@ module cdic (
                     // This causes an IRQ to occur
                     x_buffer_register[15] <= 1'b1;
 
-                    // Reset Mode 1&2 cause reading to stop after reading
-                    // a sector
-                    if (command_register == 16'h23 || command_register == 16'h24) begin
-                        cd_reading_active <= 0;
-                        cd_stop_sector_delivery <= 1;
-                    end
+                    // Don't set XBUF again via timer
+                    xbuf15_set_cnt <= 0;
 
                     if (header_submode.audio && audio_channel_match && header_mode2) begin
                         data_buffer_register[0] <= audio_target_buffer;
@@ -596,34 +620,49 @@ module cdic (
                 use_sector_data <= 1;
             end
 
-            if (data_buffer_register[15]) begin
+            if (execute_command) begin
+                execute_command <= 0;
                 x_buffer_register[15] <= 1'b0;
-                // as soon as bit 15 is set, the command is parsed and must be reset directly afterwards
-                data_buffer_register[15] <= 0;
-
                 read_cdda <= 0;
                 read_raw <= 0;
+                xbuf15_set_cnt <= 0;
+                dbuf15_reset_cnt <= 0;
 
                 case (command_register)
                     16'h23: begin
-                        $display("CDIC Command: Stop disc");
+                        data_buffer_register[15] <= 0;  // TODO really instant?
+                        $display("CDIC Command: Stop disc spin");
                         cd_seek_lba <= time_register_as_lba;
-                        read_mode2 <= 0;
-                        spin_down_cnt <= 3;
-                        // It might be tempting to do x_buffer_register[15] <= 1'b1; immediatly here.
-                        // But it won't work. It needs to be delayed. spin_down_cnt will do the job
+                        xbuf15_set_cnt <= 3;
+                        cd_reading_active <= 0;
+                        cd_stop_sector_delivery <= 1;
+                        // It might be tempting to do x_buffer_register[15] <= 1'b1; immediately here.
+                        // But it won't work. It needs to be delayed. xbuf15_set_cnt will do the job
                     end
                     16'h24: begin
-                        $display("CDIC Command: Reset Mode 2");
+                        data_buffer_register[15] <= 0;  // TODO really instant?
+                        $display("CDIC Command: Stop reading and keep position");
                         cd_seek_lba <= time_register_as_lba;
-                        read_mode2  <= 1;
+                        xbuf15_set_cnt <= 2;
+                        cd_reading_active <= 0;
+                        cd_stop_sector_delivery <= 1;
                     end
                     16'h2b: begin
                         // Unknown purpose
+                        data_buffer_register[15] <= 0;  // TODO really instant?
                         $display("CDIC Command: Stop CDDA?");
                     end
                     16'h2e: begin
+                        data_buffer_register[15] <= 0;  // TODO really instant?
                         $display("CDIC Command: Update");
+
+                        // If ACHAN==0 && AUDCTL[11]==0 then we need to stop
+                        // audio instantly
+                        if (audio_channel_register != 0 && !audio_control_register[11])
+                            audio_abort_playback <= 1;
+
+                        xbuf15_set_cnt <= 2;
+
                     end
                     16'h27: begin
                         $display("CDIC Command: Fetch TOC");
@@ -649,7 +688,11 @@ module cdic (
                         cd_seek_lba <= time_register_as_lba;
                         cd_seek_lba_valid <= 1;
                         read_mode2 <= 0;
+                        // This might not be accurate. Usually its like 6 sectors
+                        // before XBUF[15]
+                        dbuf15_reset_cnt <= 5;
                     end
+
                     16'h2c: begin
                         $display("CDIC Command: Seek");
                         // MAME and cdiemu implement seek as Read Mode 1
@@ -657,6 +700,10 @@ module cdic (
                         cd_seek_lba <= time_register_as_lba;
                         cd_seek_lba_valid <= 1;
                         read_mode2 <= 0;
+                        // This might be not accurate
+                        // The DBUF[15] reset occurs nearly at the same time with XBUF[15] when using 0x2C
+                        // instead of READ_MODE1
+                        dbuf15_reset_cnt <= 5;
                     end
                     16'h2a: begin
                         $display("CDIC Command: Read Mode 2");
@@ -664,6 +711,9 @@ module cdic (
                         cd_seek_lba <= time_register_as_lba;
                         cd_seek_lba_valid <= 1;
                         read_mode2 <= 1;
+                        // This might not be accurate. Usually its like 6 sectors
+                        // before XBUF[15]
+                        dbuf15_reset_cnt <= 5;
                     end
                     default: begin
                         assert (0);
@@ -756,6 +806,10 @@ module cdic (
                             audio_control_register <= din;
                             audio_start_playback <= din[11];
                             audio_stop_playback <= !din[11];
+
+                            // If ACHAN is set and audio playback is stopped, playback
+                            // must be aborted instantly and not finish the current ADPCM buffer
+                            if (audio_channel_register != 0 && !din[11]) audio_abort_playback <= 1;
                         end
                         13'h1FFE: begin  // 0x3FFC IVEC Interrupt Vector register
                             $display("CDIC Write Interrupt Vector Register %x %x", address[13:1],
@@ -766,11 +820,13 @@ module cdic (
                             $display("CDIC Write Data Buffer Register %x %x", address[13:1], din);
                             data_buffer_register <= din;
 
+                            if (din[15]) execute_command <= 1;
                             if (!din[14]) begin
                                 // Reset everything related to CD reading.
                                 cd_reading_active <= 0;
                                 cd_stop_sector_delivery <= 1;
 
+                                // TODO is this accurate?
                                 data_target_buffer <= 0;
 
                                 // Note: The first audio buffer must be delivered to 2800
@@ -836,8 +892,6 @@ module cdic (
                         default: begin
                         end
                     endcase
-
-
                 end
             end
         end

@@ -6,8 +6,11 @@ module mpeg_video (
     input clk_mpeg,
     input reset,
     input dsp_enable,
+    input clear_fifo,
     input reset_persistent_storage,
     input playback_active,
+    input synchronous_playback,
+    input decoder_active,
     input single_step,
     input [2:0] slow_motion,
 
@@ -34,26 +37,32 @@ module mpeg_video (
     input [8:0] window_height,
     input show_on_next_video_frame,
     output event_sequence_end,
-    output event_buffer_underflow,
+    output event_frame_decoded,
+    output bit event_buffer_underflow,
     output bit event_picture_starts_display,
+    output picture_selected,
+    output event_picture_status,
+    output event_end_of_display,
     output event_last_picture_starts_display,
     output bit event_first_intra_frame_gop_starts_display,
     output bit event_first_intra_frame_seq_starts_display,
-    output [4:0] pictures_in_fifo,
-    input [14:0] demuxer_decoding_timestamp,
+    output bit [6:0] pictures_in_fifo,
+    input signed [32:0] demuxer_decoding_timestamp,
     input demuxer_decoding_timestamp_updated,
-    output bit [14:0] last_decoded_timestamp,
-    output last_decoded_timestamp_updated,
-    output bit event_potential_picture_starts_display,
+    input signed [32:0] demuxer_system_clock_reference,
+    input signed [31:0] dclk,  // only 21:6 shall be used (16 bit)
 
     output bit [10:0] decoder_width,
     output bit [ 8:0] decoder_height,
+    output bit [31:0] decoder_timecode,
+    output bit [15:0] decoder_frameperiod_90khz,
+    output bit [ 7:0] decoder_frameperiod_rawhdr,
+
     output bit [10:0] display_width,
     output bit [ 8:0] display_height,
-    output bit [ 7:0] display_tempref,
+    output bit [ 7:0] display_video_status,
     output bit [31:0] display_timecode,
-    output bit [15:0] decoder_frameperiod_90khz,
-    output bit [ 7:0] decoder_frameperiod_rawhdr
+    output bit [ 7:0] display_frameperiod_rawhdr
 );
     ddr_if worker_2_ddr ();
     ddr_if worker_3_ddr ();
@@ -124,23 +133,253 @@ module mpeg_video (
     wire [31:0] mpeg_in_fifo_out;
 
     // Why did I do this? O.o
-    bit  [12:0] mpeg_input_stream_fifo_raddr_read_fix;
+    bit  [13:0] mpeg_input_stream_fifo_raddr_read_fix;
 
     always_comb begin
-        mpeg_input_stream_fifo_raddr_read_fix = dmem_cmd_payload_address_1[14:2];
+        mpeg_input_stream_fifo_raddr_read_fix = dmem_cmd_payload_address_1[15:2];
 
         if (hw_read_count != 0) begin
-            mpeg_input_stream_fifo_raddr_read_fix = mpeg_stream_fifo_read_adr[14:2];
+            mpeg_input_stream_fifo_raddr_read_fix = mpeg_stream_fifo_read_adr[15:2];
 
             if (hw_read_mem_ready && (!hw_read_aligned_access || mpeg_stream_bit_index[4:0]==5'b11111) )
                 mpeg_input_stream_fifo_raddr_read_fix = mpeg_input_stream_fifo_raddr_read_fix + 1;
         end
     end
 
-    mpeg_input_stream_fifo_32k in_fifo (
+    wire stream_picture_startcode;
+
+    mpeg_video_start_code_decoder startcodedec (
+        .clk(clk30),
+        .reset,
+        .mpeg_data(data_byte),
+        .data_valid(data_strobe),
+        .event_sequence_header(),
+        .event_group_of_pictures(),
+        .event_picture(stream_picture_startcode),
+        .tmpref(),
+        .timecode()
+    );
+
+    wire picture_added_in_input_fifo = stream_picture_startcode;
+    bit signed [32:0] next_picture_demuxer_decoding_timestamp;
+    always_ff @(posedge clk30) begin
+        if (picture_added_in_input_fifo) begin
+            $display("DTS ADDED %d", next_picture_demuxer_decoding_timestamp);
+            next_picture_demuxer_decoding_timestamp <= 0;
+        end
+
+        if (demuxer_decoding_timestamp_updated) begin
+            next_picture_demuxer_decoding_timestamp <= demuxer_decoding_timestamp;
+        end
+    end
+
+    wire dts_fifo_valid;
+    wire signed [32:0] dts_fifo_out;
+    wire discard_picture_before_decoder;
+    wire discard_picture_after_decoder;
+    wire discard_picture = discard_picture_before_decoder || discard_picture_after_decoder;
+
+    wire [6:0] pictures_in_dts_fifo;
+
+    // Keeps decoder timestamps from insertion into input FIFO
+    // until they are displayed.
+    // Useful for keeping timing
+    mpeg_timestamp_fifo dts_fifo (
+        .clk(clk30),
+        .reset(reset || clear_fifo),
+        .wdata(next_picture_demuxer_decoding_timestamp),
+        .we(picture_added_in_input_fifo),
+        // Add dts_fifo_valid to avoid underflows (just in case)
+        // In theory discard_picture and latch_frame_for_display could occur at the same time
+        // But in practice, this should not be possible
+        .strobe((latch_frame_for_display || discard_picture) && dts_fifo_valid),
+        .valid(dts_fifo_valid),
+        .q(dts_fifo_out),
+        .cnt(pictures_in_dts_fifo)
+    );
+
+    wire dts_fifo_out_valid_dts = dts_fifo_valid && (dts_fifo_out != 0);
+
+    // Most MPEG pictures have no DTS of their own. Continue the last DTS by
+    // one picture period per FIFO entry, and re-anchor at the next timestamp.
+    // The prediction follows the FIFO even for pictures discarded before
+    // display, and is invalidated when the decoder/FIFO is reset.
+    bit signed [32:0] predicted_dts;
+    bit predicted_dts_valid;
+    wire use_predicted_dts = dts_fifo_valid && !dts_fifo_out_valid_dts && predicted_dts_valid;
+    wire signed [32:0] sync_dts = use_predicted_dts ? predicted_dts : dts_fifo_out;
+    wire sync_dts_valid = dts_fifo_out_valid_dts || use_predicted_dts;
+
+    always_ff @(posedge clk30) begin
+        if (clear_fifo || reset_dsp_enabled) begin
+            predicted_dts <= 0;
+            predicted_dts_valid <= 0;
+        end else if ((latch_frame_for_display || discard_picture) && dts_fifo_valid) begin
+            if (dts_fifo_out_valid_dts && decoder_frameperiod_90khz != 0) begin
+                predicted_dts <= dts_fifo_out + {17'b0, decoder_frameperiod_90khz};
+                predicted_dts_valid <= 1;
+            end else if (predicted_dts_valid && decoder_frameperiod_90khz != 0) begin
+                predicted_dts <= predicted_dts + {17'b0, decoder_frameperiod_90khz};
+            end else begin
+                predicted_dts_valid <= 0;
+            end
+        end
+    end
+
+    // Useful for fast forwarding after slow motion
+    wire signed [32:0] demuxer_dts_desync = demuxer_system_clock_reference - dts_fifo_out;
+
+    wire totally_out_of_sync_need_frameskip = dts_fifo_out_valid_dts && demuxer_dts_desync > 15000;
+
+    // Only bits 21:6 can be changed by the CPU
+    // It should be noted that the driver wants to have bit 21 always 0.
+    // So only bits 20:6 of dclk must be used here.
+    wire signed [14:0] display_dts_desync = dclk[20:6] - sync_dts[21:7];
+
+    // Latched from display_dts_desync at latch_frame_for_display
+    // to help with meta stability
+    bit signed [14:0] display_dts_desync_q;
+
+    // Inc on picture_added_in_input_fifo
+    // Dec on event_frame_decoded
+    bit [6:0] pictures_in_input_fifo  /*verilator public_flat_rd*/;
+    bit [6:0] pictures_in_input_fifo_no_discard  /*verilator public_flat_rd*/;
+
+    // Currently unused
+    // Inc on picture_added_in_input_fifo
+    // Dec on event_frame_decoded
+    bit [5:0] pictures_in_input_fifo_or_decoder  /*verilator public_flat_rd*/;
+    // Number of decoded pictures queued for display
+    // On a real VMPEG, there is probably only enough RAM for 3 pictures
+    // But we have tons have RAM, so we can apply some tricks to ensure a stable decoding rate
+    wire [4:0] pictures_in_output_fifo  /*verilator public_flat_rd*/;
+
+    // The number of pictures kept inside the decoder for reordering
+    // Inc on event_frame_decoded
+    // Dec on just_decoded_commit
+    bit [4:0] pictures_in_mpeg_decoder;
+
+    always_comb begin
+        // Act like decoder has not yet started, even so we are already decoding
+        // and discarding pictures, to mimic a real VMPEG
+        pictures_in_fifo = pictures_in_input_fifo_no_discard;
+
+        if (decoder_active) begin
+            pictures_in_fifo = pictures_in_dts_fifo;
+
+            if (pictures_in_dts_fifo > 1) pictures_in_fifo = pictures_in_dts_fifo - 1;
+        end
+    end
+
+    bit signed [31:0] last_display_latch_dclk = 0;
+    bit [1:0] keep_synchronizer_cnt;
+    bit event_buffer_underflow_armed;
+
+    always_ff @(posedge clk30) begin
+        // Catch something that should not be possible
+        event_buffer_underflow <= 0;
+
+        if (clear_fifo || reset_dsp_enabled) begin
+            display_dts_desync_q <= 0;
+            keep_synchronizer_cnt <= 0;
+            event_buffer_underflow_armed <= 0;
+        end else if (frame_period_tick) begin
+            last_display_latch_dclk <= dclk;
+            assert (dts_fifo_valid);
+            if (dts_fifo_out_valid_dts)
+                $display(
+                    "desync_valid %d %d %d %d  %d =  %d + %d + %d",
+                    dclk,
+                    dclk - last_display_latch_dclk,
+                    display_dts_desync,
+                    demuxer_dts_desync,
+                    pictures_in_dts_fifo,
+                    pictures_in_input_fifo,
+                    pictures_in_mpeg_decoder,
+                    pictures_in_output_fifo
+                );
+            else
+                $display(
+                    "desync %d %d %d %d",
+                    dclk,
+                    dclk - last_display_latch_dclk,
+                    display_dts_desync,
+                    demuxer_dts_desync
+                );
+
+
+            // Only apply during synchronous playback and when we have a valid DTS for desync calculation
+            // Also don't apply when slow motion is active
+            // TODO This might not be accurate to real hardware but is currently easier to implement
+            if (sync_dts_valid && synchronous_playback && slow_motion == 0) begin
+                display_dts_desync_q  <= display_dts_desync;
+                keep_synchronizer_cnt <= 3;
+                $display("display_dts_desync_q set %d", display_dts_desync);
+            end else if (synchronous_playback && slow_motion == 0 && keep_synchronizer_cnt != 0) begin
+                // Leave display_dts_desync_q as it is
+                keep_synchronizer_cnt <= keep_synchronizer_cnt - 1;
+                $display("display_dts_desync_q keep %d %d", display_dts_desync_q,
+                         keep_synchronizer_cnt);
+            end else begin
+                display_dts_desync_q <= 0;
+                if (display_dts_desync_q != 0) $display("display_dts_desync_q reset");
+            end
+        end
+
+        if (!clear_fifo && !reset_dsp_enabled &&
+            ((playback_active && !playback_active_delayed) || single_step))
+            event_buffer_underflow_armed <= 1;
+
+        // This might look overcomplicated but is a fix for a graphical menu bug in "Uncover featuring Tatjana".
+        // On real hardware, the last frame of the menu clips is never shown
+        // The game waits for a BUF event before it decides to stop playback.
+        // It seems the BUF event occurs just before PIC on real hardware
+        // So, when only one image is left to show and just before going for PIC, a NDAT is generated.
+        // My first idea was that both PIC and NDAT occur at exactly the same tick, but measurements show this is not the case.
+        // It is noticable that with every run, a PIC still occurs after mv_abort() induced by BUF. This is an indication
+        // that these 2 IRQs a very near together, resulting into 2 seperate events sent from the OS9 kernel.
+        // If BUF is too early the game will call mv_abort() resulting into FMV_IER being disabled and having no last PIC event.
+        if (!clear_fifo && !reset_dsp_enabled && (playback_active || selected_step) && event_buffer_underflow_armed && pictures_in_output_fifo <= 1 && latch_frame_until_vblank && hsync_cnt == 4'hb && pictures_in_mpeg_decoder < 2 && pictures_in_input_fifo <= 1)begin
+            event_buffer_underflow <= 1;
+            event_buffer_underflow_armed <= 0;
+        end
+
+        if (just_decoded_commit_clk30 || discard_picture_after_decoder) begin
+            assert (pictures_in_mpeg_decoder > 0);
+            pictures_in_mpeg_decoder <= pictures_in_mpeg_decoder - 1;
+        end
+
+        // Activated when the frame is now in possession by pl_mpeg
+        if (event_frame_decoded) begin
+            pictures_in_mpeg_decoder <= pictures_in_mpeg_decoder + 1;
+        end
+
+        // Note: This only works because discard_picture and event_frame_decoded are mutually exclusive
+        if (clear_fifo) begin
+            pictures_in_input_fifo <= 0;
+            pictures_in_mpeg_decoder <= 0;
+            pictures_in_input_fifo_or_decoder <= 0;
+        end else if ((event_frame_decoded || discard_picture_before_decoder) && !picture_added_in_input_fifo && pictures_in_input_fifo!=0)
+            pictures_in_input_fifo <= pictures_in_input_fifo - 1;
+        else if (!(event_frame_decoded || discard_picture_before_decoder) && picture_added_in_input_fifo)
+            pictures_in_input_fifo <= pictures_in_input_fifo + 1;
+
+        if (!dsp_enable) begin
+            pictures_in_input_fifo_no_discard <= 0;
+        end else if (picture_added_in_input_fifo)
+            pictures_in_input_fifo_no_discard <= pictures_in_input_fifo_no_discard + 1;
+
+        if (picture_added_in_input_fifo && !(event_frame_decoded || discard_picture))
+            pictures_in_input_fifo_or_decoder <= pictures_in_input_fifo_or_decoder + 1;
+        else if (!picture_added_in_input_fifo && (event_frame_decoded || discard_picture))
+            pictures_in_input_fifo_or_decoder <= pictures_in_input_fifo_or_decoder - 1;
+
+    end
+
+    mpeg_input_stream_fifo_64k in_fifo (
         .clkw(clk30),
         // In, invert endianness at the same time
-        .waddr({mpeg_stream_fifo_write_adr[14:2], 2'b11 - mpeg_stream_fifo_write_adr[1:0]}),
+        .waddr({mpeg_stream_fifo_write_adr[15:2], 2'b11 - mpeg_stream_fifo_write_adr[1:0]}),
         .wdata(data_byte),
         .we(data_strobe),
         // Out (32 bit CPU interface)
@@ -160,8 +399,8 @@ module mpeg_video (
     wire [28:0] fifo_level /*verilator public_flat_rd*/ = mpeg_stream_fifo_write_adr - mpeg_stream_fifo_read_adr;
 
     wire fifo_underflow = mpeg_stream_fifo_write_adr_clk_mpeg < mpeg_stream_fifo_read_adr;
-    (* keep *) (* noprune *) bit [31:0] decoder_failing_address;
-    (* keep *) (* noprune *) bit decoder_failing_address_set = 0;
+    bit [31:0] decoder_failing_address;
+    bit decoder_failing_address_set = 0;
 
     always_ff @(posedge clk_mpeg) begin
         if (reset_dsp_enabled_clk_mpeg) begin
@@ -176,7 +415,7 @@ module mpeg_video (
     end
 
     wire [28:0] fifo_level_clk_mpeg = mpeg_stream_fifo_write_adr_clk_mpeg - mpeg_stream_fifo_read_adr;
-    wire fifo_full_clk_mpeg = fifo_level_clk_mpeg > 29'd28000;
+    wire fifo_full_clk_mpeg = fifo_level_clk_mpeg > 29'd62000;
 
     bit has_sequence_header = 0;
     bit hw_read_mem_ready = 0;
@@ -228,6 +467,7 @@ module mpeg_video (
         if (reset_dsp_enabled) begin
             mpeg_stream_fifo_write_adr <= 0;
         end else if (data_strobe) begin
+            //$display("FMV_DATA %x", data_byte);
             mpeg_stream_fifo_write_adr <= mpeg_stream_fifo_write_adr + 1;
         end
     end
@@ -301,7 +541,7 @@ module mpeg_video (
         .data_in2(0),
         .addr1(dmem_cmd_payload_address_1[13:2]),
         .data_in1(dmem_cmd_payload_data_1),
-        .we1(dmem_cmd_payload_address_1[31:28]==0 && dmem_cmd_valid_1 && dmem_cmd_ready_1 && 
+        .we1(dmem_cmd_payload_address_1[31:28]==0 && dmem_cmd_valid_1 && dmem_cmd_ready_1 &&
                 dmem_cmd_payload_write_1 && !reset_dsp_enabled_clk_mpeg),
         .be1(dmem_cmd_payload_mask_1),
         .data_out1(memory_out_d1)
@@ -428,11 +668,17 @@ module mpeg_video (
     bit [31:0] frame_y_adr  /*verilator public_flat_rd*/;
     wire expose_frame_struct_adr_clk_mpeg  = (dmem_cmd_payload_address_1 == 32'h10000010 && dmem_cmd_payload_write_1 && dmem_cmd_valid_1) ;
     wire expose_frame_y_adr_clk_mpeg  = (dmem_cmd_payload_address_1 == 32'h10000018 && dmem_cmd_payload_write_1 && dmem_cmd_valid_1) ;
-    wire event_buffer_underflow_clk_mpeg  = (dmem_cmd_payload_address_1 == 32'h10003024 && dmem_cmd_payload_write_1 && dmem_cmd_valid_1) ;
+
+    // Frame was decoded. This doesn't mean it was commited to the output FIFO yet
+    bit event_frame_decoded_clk_mpeg;
+    bit discard_picture_after_decoder_clk_mpeg;
+    bit discard_picture_before_decoder_clk_mpeg;
+
     wire playback_active_clkddr;
-    bit event_at_least_one_frame_clk_mpeg;
 
     bit [31:0] soft_state1  /*verilator public_flat_rd*/ = 0;
+    bit [31:0] debug_out  /*verilator public_flat_rd*/ = 0;
+
     wire expose_frame_struct_adr  /*verilator public_flat_rd*/;
     wire expose_frame_y_adr  /*verilator public_flat_rd*/;
 
@@ -441,6 +687,27 @@ module mpeg_video (
         .clk_b(clk30),
         .flag_in_clk_a(event_sequence_end_clk_mpeg),
         .flag_out_clk_b(event_sequence_end)
+    );
+
+    flag_cross_domain cross_event_frame_decoded (
+        .clk_a(clk_mpeg),
+        .clk_b(clk30),
+        .flag_in_clk_a(event_frame_decoded_clk_mpeg),
+        .flag_out_clk_b(event_frame_decoded)
+    );
+
+    flag_cross_domain cross_discard_picture_before_decoder (
+        .clk_a(clk_mpeg),
+        .clk_b(clk30),
+        .flag_in_clk_a(discard_picture_before_decoder_clk_mpeg),
+        .flag_out_clk_b(discard_picture_before_decoder)
+    );
+
+    flag_cross_domain cross_discard_picture_after_decoder (
+        .clk_a(clk_mpeg),
+        .clk_b(clk30),
+        .flag_in_clk_a(discard_picture_after_decoder_clk_mpeg),
+        .flag_out_clk_b(discard_picture_after_decoder)
     );
 
     flag_cross_domain cross_expose_frame_struct_adr (
@@ -457,13 +724,6 @@ module mpeg_video (
         .flag_out_clk_b(expose_frame_y_adr)
     );
 
-    flag_cross_domain cross_event_buffer_underflow (
-        .clk_a(clk_mpeg),
-        .clk_b(clk30),
-        .flag_in_clk_a(event_buffer_underflow_clk_mpeg),
-        .flag_out_clk_b(event_buffer_underflow)
-    );
-
     signal_cross_domain cross_playback_active (
         .clk_a(clk30),
         .clk_b(clk_mpeg),
@@ -471,39 +731,11 @@ module mpeg_video (
         .signal_out_clk_b(playback_active_clkddr)
     );
 
-    bit last_decoded_timestamp_updated_clk_mpeg;
-    flag_cross_domain cross_last_decoded_timestamp_updated (
-        .clk_a(clk_mpeg),
-        .clk_b(clk30),
-        .flag_in_clk_a(last_decoded_timestamp_updated_clk_mpeg),
-        .flag_out_clk_b(last_decoded_timestamp_updated)
-    );
-
-    wire demuxer_decoding_timestamp_updated_clk_mpeg;
-    flag_cross_domain cross_demuxer_decoding_timestamp_updated (
-        .clk_a(clk30),
-        .clk_b(clk_mpeg),
-        .flag_in_clk_a(demuxer_decoding_timestamp_updated),
-        .flag_out_clk_b(demuxer_decoding_timestamp_updated_clk_mpeg)
-    );
-
-    bit [14:0] last_decoded_timestamp_clk_mpeg;
-
-    always_ff @(posedge clk30) begin
-        if (last_decoded_timestamp_updated)
-            last_decoded_timestamp <= last_decoded_timestamp_clk_mpeg;
-    end
-
-    bit [14:0] demuxer_decoding_timestamp_clk_mpeg;
-
     always_ff @(posedge clk_mpeg) begin
         if (expose_frame_struct_adr_clk_mpeg) begin
             frame_struct_adr <= dmem_cmd_payload_data_1;
         end
         if (expose_frame_y_adr_clk_mpeg) frame_y_adr <= dmem_cmd_payload_data_1;
-
-        if (demuxer_decoding_timestamp_updated_clk_mpeg)
-            demuxer_decoding_timestamp_clk_mpeg <= demuxer_decoding_timestamp;
     end
 
     always_comb begin
@@ -531,17 +763,13 @@ module mpeg_video (
                             dmem_rsp_payload_data_1 = {16'b0, dct_coeff_result};
                         if (dmem_cmd_payload_address_1_q == 32'h10002010)
                             dmem_rsp_payload_data_1 = {31'b0, has_sequence_header};
-                        if (dmem_cmd_payload_address_1_q == 32'h10002014)
-                            dmem_rsp_payload_data_1 = {17'b0, demuxer_decoding_timestamp_clk_mpeg};
 
                         if (dmem_cmd_payload_address_1_q == 32'h10003028)
-                            dmem_rsp_payload_data_1 = {27'b0, pictures_in_fifo_clk_mpeg};
+                            dmem_rsp_payload_data_1 = {27'b0, pictures_in_output_fifo_clk_mpeg};
                         if (dmem_cmd_payload_address_1_q == 32'h1000302c)
                             dmem_rsp_payload_data_1 = {31'b0, playback_active_clkddr};
                         if (dmem_cmd_payload_address_1_q == 32'h1000303c)
                             dmem_rsp_payload_data_1 = {29'b0, slow_motion_clkddr};
-
-
 
                     end
                 end
@@ -557,10 +785,11 @@ module mpeg_video (
     end
 
     planar_yuv_s just_decoded;
-    bit [10:0] decoder_width_clk_mpeg = 100;
-    bit [8:0] decoder_height_clk_mpeg = 100;
+    bit [10:0] decoder_width_clk_mpeg = 0;
+    bit [8:0] decoder_height_clk_mpeg = 0;
     bit [15:0] decoder_frameperiod_90khz_clk_mpeg;
     bit [7:0] decoder_frameperiod_rawhdr_clk_mpeg;
+    bit [31:0] decoder_timecode_clk_mpeg;
 
     bit [31:0] dmem_cmd_payload_address_1_q;
     bit dmem_cmd_valid_1_q;
@@ -577,7 +806,9 @@ module mpeg_video (
         dmem_cmd_payload_write_1_q <= dmem_cmd_payload_write_1;
 
         event_sequence_end_clk_mpeg <= 0;
-        last_decoded_timestamp_updated_clk_mpeg <= 0;
+        event_frame_decoded_clk_mpeg <= 0;
+        discard_picture_before_decoder_clk_mpeg <= 0;
+        discard_picture_after_decoder_clk_mpeg <= 0;
 
         if (dmem_cmd_payload_address_1 == 32'h1000000c && dmem_cmd_payload_write_1 && dmem_cmd_valid_1 && dmem_cmd_ready_1)begin
             $display("Core 1 stopped at %x with code %x", imem_cmd_payload_address_1,
@@ -587,11 +818,11 @@ module mpeg_video (
         if (dmem_cmd_payload_address_1 == 32'h10000030 && dmem_cmd_payload_write_1 && dmem_cmd_valid_1 && dmem_cmd_ready_1)
             soft_state1 <= dmem_cmd_payload_data_1;
 
-        if (just_decoded_commit || reset_dsp_enabled_clk_mpeg)
-            event_at_least_one_frame_clk_mpeg <= 0;
-
         if (dmem_cmd_payload_address_1 == 32'h10000000 && dmem_cmd_valid_1 && dmem_cmd_payload_write_1 && dmem_cmd_ready_1)
+        begin
             $display("Debug out %x", dmem_cmd_payload_data_1);
+            debug_out <= dmem_cmd_payload_data_1;
+        end
 
         // Core 1 memory access
         if (dmem_cmd_valid_1 && dmem_cmd_ready_1) begin
@@ -621,34 +852,49 @@ module mpeg_video (
                         end
                         if (dmem_cmd_payload_address_1[15:0] == 16'h3014)
                             frame_period_clk_mpeg <= dmem_cmd_payload_data_1[23:0];
-                        if (dmem_cmd_payload_address_1[15:0] == 16'h3018)
-                            event_at_least_one_frame_clk_mpeg <= 1;
                         if (dmem_cmd_payload_address_1[15:0] == 16'h301c)
                             event_sequence_end_clk_mpeg <= 1;
                         if (dmem_cmd_payload_address_1[15:0] == 16'h3020)
                             just_decoded.first_intra_frame_of_gop <= dmem_cmd_payload_data_1[0];
-                        if (dmem_cmd_payload_address_1[15:0] == 16'h3030)
+                        if (dmem_cmd_payload_address_1[15:0] == 16'h3030) begin
+                            just_decoded.frameperiod_rawhdr <= dmem_cmd_payload_data_1[7:0];
                             decoder_frameperiod_rawhdr_clk_mpeg <= dmem_cmd_payload_data_1[7:0];
+                        end
                         if (dmem_cmd_payload_address_1[15:0] == 16'h3034)
                             decoder_frameperiod_90khz_clk_mpeg <= dmem_cmd_payload_data_1[15:0];
                         if (dmem_cmd_payload_address_1[15:0] == 16'h3038) begin
-                            just_decoded.tempref <= dmem_cmd_payload_data_1[7:0];
+                            just_decoded.video_status <= dmem_cmd_payload_data_1[7:0];
+                            $display("FMV video_status %d %d", dmem_cmd_payload_data_1[31:2],
+                                     dmem_cmd_payload_data_1[1:0]);
                         end
                         if (dmem_cmd_payload_address_1[15:0] == 16'h3044) begin
                             just_decoded.timecode <= dmem_cmd_payload_data_1;
+                            decoder_timecode_clk_mpeg <= dmem_cmd_payload_data_1;
+                            $display("FMV timecode %x", dmem_cmd_payload_data_1);
                         end
                         if (dmem_cmd_payload_address_1[15:0] == 16'h3048) begin
                             just_decoded.first_intra_frame_of_seq <= dmem_cmd_payload_data_1[0];
                         end
 
-                        if (dmem_cmd_payload_address_1[15:0] == 16'h2010) begin
-                            has_sequence_header <= dmem_cmd_payload_data_1[0];
-                            $display("has_sequence_header %d", dmem_cmd_payload_data_1[0]);
+                        if (dmem_cmd_payload_address_1[15:0] == 16'h304c) begin
+                            discard_picture_before_decoder_clk_mpeg <= !dmem_cmd_payload_data_1[3];
+                            discard_picture_after_decoder_clk_mpeg  <= dmem_cmd_payload_data_1[3];
+
+                            $display("FMV Discard picture Reason %d %d",
+                                     dmem_cmd_payload_data_1[3], dmem_cmd_payload_data_1[2:0]);
                         end
 
-                        if (dmem_cmd_payload_address_1[15:0] == 16'h2018) begin
-                            last_decoded_timestamp_clk_mpeg <= dmem_cmd_payload_data_1[14:0];
-                            last_decoded_timestamp_updated_clk_mpeg <= 1;
+                        if (dmem_cmd_payload_address_1[15:0] == 16'h3050)
+                            event_frame_decoded_clk_mpeg <= 1;
+
+                        if (dmem_cmd_payload_address_1[15:0] == 16'h3054)
+                            just_decoded.luma_width <= dmem_cmd_payload_data_1[10:0];
+                        if (dmem_cmd_payload_address_1[15:0] == 16'h3058)
+                            just_decoded.chroma_width <= dmem_cmd_payload_data_1[9:0];
+
+                        if (dmem_cmd_payload_address_1[15:0] == 16'h2010) begin
+                            has_sequence_header <= dmem_cmd_payload_data_1[0];
+                            $display("FMV has_sequence_header %d", dmem_cmd_payload_data_1[0]);
                         end
 
                     end
@@ -671,9 +917,12 @@ module mpeg_video (
     end
 
     planar_yuv_s for_display;
+
+    // Flag when a frame has left the decoder and entered the output FIFO for display
     wire just_decoded_commit = dmem_cmd_payload_write_1 && dmem_cmd_valid_1 && dmem_cmd_ready_1 && dmem_cmd_payload_address_1==32'h10003040;
     wire for_display_valid_clk_mpeg;
     bit latch_frame_for_display;
+    assign picture_selected = latch_frame_for_display;
     wire latch_frame_for_display_clk_mpeg;
     bit event_sequence_end_clk_mpeg;
 
@@ -693,6 +942,7 @@ module mpeg_video (
     bit first_intra_frame_of_seq_clk30;
 
     bit vsync_q;
+    bit hsync_q;
     bit vblank_q1;
     bit vblank_q2;
     bit for_display_valid;
@@ -710,33 +960,82 @@ module mpeg_video (
         .flag_out_clk_b(just_decoded_commit_clk30)
     );
 
+    // Replicate oddities of the VMPEG hardware
+    // - A one-picture normal-play fixture displays without PIC/PICSZ
+    // Step reports status without EOD. Window consumption remains independent.
+    // Measured on the real card with Uncover t01 and moving-window controls.
+    bit status_picture_seen, status_primed;
+    bit scheduled_step, selected_step, selected_reports_status, selected_was_step;
+    wire report_selected_metadata = latch_frame_for_display && (status_primed || selected_step);
+    assign event_picture_status = event_picture_starts_display && selected_reports_status;
+    assign event_end_of_display = event_last_picture_starts_display && selected_reports_status && !selected_was_step;
     always_ff @(posedge clk30) begin
-        vsync_q   <= vsync;
+        if (reset_dsp_enabled || clear_fifo) begin
+            status_picture_seen <= 0;
+            status_primed <= 0;
+            selected_reports_status <= 0;
+            selected_was_step <= 0;
+        end else begin
+            if (picture_added_in_input_fifo) begin
+                status_picture_seen <= 1;
+                if (status_picture_seen) status_primed <= 1;
+            end
+            if (latch_frame_for_display) begin
+                selected_reports_status <= status_primed || selected_step;
+                selected_was_step <= selected_step;
+            end
+        end
+    end
+    bit single_step_latch;
+    planar_yuv_s selected_status_frame;
+    bit frame_period_tick;
+
+    // 24' is required to fix math problem on Verilator
+    bit [23:0] frame_period_top;
+
+    // Min period was confirmed by resuming with Continue command
+    // Addams Family /cd/seq2.rtf seek 0x08d65800
+    // Lost Ride     /cd/ma       seek 0x03520800
+    // VMPEG had the same speed to fast forward
+    wire [23:0] frame_period_min = frame_period - frame_period / 8;
+    wire [23:0] frame_period_max = frame_period + frame_period / 8;
+
+    always_comb begin
+        frame_period_top = frame_period - 1 - (24'(display_dts_desync_q) * 2048);
+
+        if (frame_period_top < frame_period_min || totally_out_of_sync_need_frameskip) begin
+            frame_period_top = frame_period_min;
+        end else if (frame_period_top > frame_period_max) begin
+            frame_period_top = frame_period_max;
+        end
+    end
+
+
+    // Initial DTS near SCR. Playback is allowed
+    bit display_dts_desync_satisfied_latch = 0;
+    bit playback_active_delayed = 0;
+
+    bit [3:0] hsync_cnt = 0;
+
+    always_ff @(posedge clk30) begin
+        vsync_q <= vsync;
+        hsync_q <= hsync;
         vblank_q1 <= vblank;
         vblank_q2 <= vblank_q1;
+        frame_period_tick <= 0;
 
-        if (latch_frame_for_display) begin
-            display_width <= for_display.width;
-            display_height <= for_display.height;
-            display_tempref <= for_display.tempref;
-            display_timecode <= for_display.timecode;
-            first_intra_frame_of_gop_clk30 <= for_display.first_intra_frame_of_gop;
-            first_intra_frame_of_seq_clk30 <= for_display.first_intra_frame_of_seq;
-        end
+        // Keep track of the early lines for NDAT delay
+        if (vsync) hsync_cnt <= 0;
+        else if (hsync && !hsync_q) hsync_cnt <= hsync_cnt + 1;
 
-        if (just_decoded_commit_clk30) begin
-            frame_period <= frame_period_clk_mpeg;
-            decoder_frameperiod_90khz <= decoder_frameperiod_90khz_clk_mpeg;
-            decoder_frameperiod_rawhdr <= decoder_frameperiod_rawhdr_clk_mpeg;
-            decoder_width <= decoder_width_clk_mpeg;
-            decoder_height <= decoder_height_clk_mpeg;
-        end
-
-        if (!dsp_enable) begin
-            display_tempref <= 0;
-            display_timecode <= 0;
-            decoder_frameperiod_90khz <= 0;
-            decoder_frameperiod_rawhdr <= 0;
+        if (reset_dsp_enabled) begin
+            single_step_latch <= 0;
+            scheduled_step <= 0;
+            selected_step <= 0;
+            latch_frame_until_vsync <= 0;
+            playback_active_delayed <= 0;
+        end else if (single_step) begin
+            single_step_latch <= 1;
         end
 
         for_display_valid <= for_display_valid_clk_mpeg;
@@ -746,36 +1045,94 @@ module mpeg_video (
         event_first_intra_frame_seq_starts_display <= 0;
         event_last_picture_starts_display <= 0;
 
-        latch_frame_for_display <= 0;
-        event_potential_picture_starts_display <= 0;
+        if (latch_frame_for_display) begin
+            latch_frame_for_display <= 0;
+            selected_status_frame <= for_display;
+            first_intra_frame_of_gop_clk30 <= for_display.first_intra_frame_of_gop;
+            first_intra_frame_of_seq_clk30 <= for_display.first_intra_frame_of_seq;
+        end
+
+        // BUF precedes PIC; keep the prior PICSZ until PIC is reported.
+        // The selected frame's pixels and window consumption are independent.
+        if (event_picture_status) begin
+            display_video_status <= selected_status_frame.video_status;
+            display_timecode <= selected_status_frame.timecode;
+            display_frameperiod_rawhdr <= selected_status_frame.frameperiod_rawhdr;
+            display_width <= selected_status_frame.width;
+            display_height <= selected_status_frame.height;
+        end
+
+        if (just_decoded_commit_clk30) begin
+
+        end
+
+        if (event_frame_decoded) begin
+            frame_period <= frame_period_clk_mpeg;
+            decoder_frameperiod_90khz <= decoder_frameperiod_90khz_clk_mpeg;
+            decoder_frameperiod_rawhdr <= decoder_frameperiod_rawhdr_clk_mpeg;
+            decoder_width <= decoder_width_clk_mpeg;
+            decoder_height <= decoder_height_clk_mpeg;
+            decoder_timecode <= decoder_timecode_clk_mpeg;
+        end
+
+        if (!dsp_enable) begin
+            display_video_status <= 0;
+            display_timecode <= 0;
+            decoder_timecode <= 0;
+            decoder_frameperiod_90khz <= 0;
+            decoder_frameperiod_rawhdr <= 0;
+        end
 
         if (latch_frame_until_vblank && !vblank && vblank_q1 && vblank_q2) begin
             latch_frame_until_vblank <= 0;
             event_picture_starts_display <= 1;
-            event_first_intra_frame_gop_starts_display <= first_intra_frame_of_gop_clk30;
-            event_first_intra_frame_seq_starts_display <= first_intra_frame_of_seq_clk30;
-            event_last_picture_starts_display <= !for_display_valid;
+            event_first_intra_frame_gop_starts_display <= first_intra_frame_of_gop_clk30 && selected_reports_status;
+            event_first_intra_frame_seq_starts_display <= first_intra_frame_of_seq_clk30 && selected_reports_status;
+            event_last_picture_starts_display <= !for_display_valid && pictures_in_mpeg_decoder==0;
         end
 
         if (latch_frame_until_vsync && !vsync && vsync_q) begin
             latch_frame_until_vsync <= 0;
-            event_potential_picture_starts_display <= 1;
 
-            if (for_display_valid && playback_active) begin
-                latch_frame_for_display  <= 1;
+            if (for_display_valid) begin
+                selected_step <= scheduled_step;
+                latch_frame_for_display <= 1;
                 latch_frame_until_vblank <= 1;
             end
         end
 
-        playback_frame_cnt <= playback_frame_cnt + 1;
-        if (playback_frame_cnt >= frame_period - 1) playback_frame_cnt <= 0;
-        if (playback_frame_cnt == 0 && frame_period > 120000) begin
-            latch_frame_until_vsync <= 1;
+        if (playback_active) begin
+            // Wait until the first timestamp is due, if present.
+            if (!dts_fifo_out_valid_dts || display_dts_desync > -30) begin
+                display_dts_desync_satisfied_latch <= 1;
+            end
+
+            // Always increment frame count during asynchronous mode
+            // Always increment frame count when no DTS is available
+            // Only increment frame count during synchronous mode, when initial DTS check was fulfilled
+            if (!synchronous_playback || display_dts_desync_satisfied_latch)
+                playback_frame_cnt <= playback_frame_cnt + 1;
+
+            // Timed latching of frames
+            if (playback_frame_cnt >= frame_period_top) begin
+                playback_frame_cnt <= 0;
+
+                if (frame_period != 0) begin
+                    scheduled_step <= 0;
+                    latch_frame_until_vsync <= 1;
+                    playback_active_delayed <= playback_active;
+                    frame_period_tick <= for_display_valid;
+                end
+            end
+        end else begin
+            display_dts_desync_satisfied_latch <= 0;
+            playback_frame_cnt <= 0;
         end
 
-        if (single_step) begin
-            latch_frame_until_vblank <= 1;
-            latch_frame_for_display  <= 1;
+        if (single_step_latch && for_display_valid && !vsync && vsync_q) begin
+            single_step_latch <= 0;
+            scheduled_step <= 1;
+            latch_frame_until_vsync <= 1;
         end
     end
 
@@ -786,24 +1143,25 @@ module mpeg_video (
         .flag_out_clk_b(latch_frame_for_display_clk_mpeg)
     );
 
-    wire [4:0] pictures_in_fifo_clk_mpeg  /*verilator public_flat_rd*/;
-    wire [4:0] pictures_in_fifo_clk_mpeg_gray_d;
-    bit  [4:0] pictures_in_fifo_clk_mpeg_gray_q;
-    bit  [4:0] pictures_in_fifo_clk30_gray;
+    wire [4:0] pictures_in_output_fifo_clk_mpeg  /*verilator public_flat_rd*/;
+    wire [4:0] pictures_in_output_fifo_clk_mpeg_gray_d;
+    bit  [4:0] pictures_in_output_fifo_clk_mpeg_gray_q;
+    bit  [4:0] pictures_in_output_fifo_clk30_gray;
     b2g_converter #(
         .WIDTH(5)
-    ) pictures_in_fifo_b2g (
-        .binary((event_at_least_one_frame_clk_mpeg && pictures_in_fifo_clk_mpeg==0) ? 1 : pictures_in_fifo_clk_mpeg),
-        .gray(pictures_in_fifo_clk_mpeg_gray_d)
+    ) pictures_in_output_fifo_b2g (
+        .binary(pictures_in_output_fifo_clk_mpeg),
+        .gray  (pictures_in_output_fifo_clk_mpeg_gray_d)
     );
     always_ff @(posedge clk_mpeg)
-        pictures_in_fifo_clk_mpeg_gray_q <= pictures_in_fifo_clk_mpeg_gray_d;
-    always_ff @(posedge clk30) pictures_in_fifo_clk30_gray <= pictures_in_fifo_clk_mpeg_gray_q;
+        pictures_in_output_fifo_clk_mpeg_gray_q <= pictures_in_output_fifo_clk_mpeg_gray_d;
+    always_ff @(posedge clk30)
+        pictures_in_output_fifo_clk30_gray <= pictures_in_output_fifo_clk_mpeg_gray_q;
     g2b_converter #(
         .WIDTH(5)
-    ) pictures_in_fifo_g2b (
-        .binary(pictures_in_fifo),
-        .gray  (pictures_in_fifo_clk30_gray)
+    ) pictures_in_output_fifo_g2b (
+        .binary(pictures_in_output_fifo),
+        .gray  (pictures_in_output_fifo_clk30_gray)
     );
 
     wire show_on_next_video_frame_clkddr;
@@ -822,7 +1180,7 @@ module mpeg_video (
         .strobe(latch_frame_for_display_clk_mpeg),
         .valid(for_display_valid_clk_mpeg),
         .q(for_display),
-        .cnt(pictures_in_fifo_clk_mpeg)
+        .cnt(pictures_in_output_fifo_clk_mpeg)
     );
 
     frameplayer frameplayer (
@@ -849,4 +1207,58 @@ module mpeg_video (
         .invalidate_latched_frame(reset_persistent_storage_clk_mpeg),
         .show_on_next_video_frame(show_on_next_video_frame_clkddr)
     );
+
+`ifdef VERILATOR
+    // Simulation-only observations consumed by the SIL cadence/window checks.
+    // These counters and records never participate in playback decisions.
+    longint unsigned cadence_cycle = 0;
+    longint unsigned cadence_field = 0;
+    longint unsigned cadence_picture = 0;
+    bit [28:0] cadence_y;
+    bit [31:0] cadence_timecode;
+    bit [7:0] cadence_status;
+    bit cadence_reset_q = 0;
+    bit cadence_active_q = 0;
+
+    task automatic cadence_record(input string kind);
+        $display(
+            "FMV_CADENCE kind=%s cycle=%0d field=%0d picture=%0d y=%0d timecode=%0d status=%0d active=%0d sync=%0d slow=%0d valid=%0d input=%0d decoder=%0d output=%0d dts_valid=%0d dts=%0d dclk=%0d error=%0d correction=%0d period=%0d top=%0d count=%0d player_y=%0d player_timecode=%0d player_status=%0d visible=%0d display_x=%0d display_y=%0d crop_x=%0d crop_y=%0d player_width=%0d player_height=%0d window_width=%0d window_height=%0d",
+            kind, cadence_cycle, cadence_field, cadence_picture, cadence_y, cadence_timecode,
+            cadence_status, playback_active, synchronous_playback, slow_motion, for_display_valid,
+            pictures_in_input_fifo, pictures_in_mpeg_decoder, pictures_in_output_fifo,
+            dts_fifo_out_valid_dts, $signed(dts_fifo_out), $signed(dclk),
+            $signed(display_dts_desync), $signed(display_dts_desync_q), frame_period,
+            frame_period_top, playback_frame_cnt, frameplayer.latched_frame.y_adr,
+            frameplayer.latched_frame.timecode, frameplayer.latched_frame.video_status,
+            frameplayer.fetch_and_show_frame_clkvideo, display_offset_x, display_offset_y,
+            window_offset_x, window_offset_y, frameplayer.latched_frame.width,
+            frameplayer.latched_frame.height, window_width, window_height);
+    endtask
+
+    always @(posedge clk30) begin
+        cadence_cycle = cadence_cycle + 1;
+        if (!vsync && vsync_q) begin
+            cadence_field = cadence_field + 1;
+            cadence_record("field");
+        end
+        if (!vblank && vblank_q1) cadence_record("scan");
+        if (reset_dsp_enabled || clear_fifo) begin
+            if (!cadence_reset_q) cadence_record("reset");
+        end else begin
+            if (playback_active != cadence_active_q) cadence_record("active");
+            if (frame_period_tick) cadence_record("tick");
+            if (latch_frame_for_display) begin
+                cadence_picture = cadence_picture + 1;
+                cadence_y = for_display.y_adr;
+                cadence_timecode = for_display.timecode;
+                cadence_status = for_display.video_status;
+                cadence_record("select");
+            end
+            if (event_picture_starts_display) cadence_record("present");
+            if (event_buffer_underflow) cadence_record("underflow");
+        end
+        cadence_reset_q  = reset_dsp_enabled || clear_fifo;
+        cadence_active_q = playback_active;
+    end
+`endif
 endmodule

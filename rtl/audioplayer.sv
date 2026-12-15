@@ -12,11 +12,12 @@ module audioplayer (
     output bit mem_rd,
     input [15:0] mem_data,
     input mem_ack,
-    input mem_ack_q,
 
     input start_playback,
-    input stop_playback,
+    input stop_playback,  /* Finish ADPCM buffer */
     input cdda_mode,
+    input abort_playback,  /* Abort playback instantly */
+    input last_refreshed_buffer,
     output bit playback_active,
     output bit finished_buffer_playback,
     output decoder_disable_audiomap,
@@ -51,13 +52,12 @@ module audioplayer (
         .mem_data(mem_data),
         .mem_rd(mem_rd),
         .mem_ack(mem_ack),
-        .mem_ack_q(mem_ack_q),
 
         .out(xa_out),
         .sample_channel(xa_channel),
 
         .start_playback(decoder_start),
-        .stop_playback(stop_playback),
+        .abort_playback(abort_playback),
         .cdda_mode,
         .playback_coding_out(current_active_coding),
         .playback_addr(playback_request_addr),
@@ -80,6 +80,7 @@ module audioplayer (
             if (decoder_idle && !decoder_start && fifo_nearly_empty[0]) begin
                 decoder_start <= playback_active && !decoder_disable_audiomap;
                 finished_buffer_playback <= finished_buffer_playback_latched;
+                if (finished_buffer_playback_latched) $display("finished_buffer_playback");
             end
 
             // To react on audiomap activation change
@@ -92,7 +93,7 @@ module audioplayer (
                 playback_active <= 1;
                 // ADPCM playback always starts at 0x2800
                 // For CDDA this might not be accurate
-                playback_request_addr <= cdda_mode ? 13'h0f00 : 13'h1400;
+                playback_request_addr <= cdda_mode ? (last_refreshed_buffer ? 13'h0f00 : 13'h0a00) : 13'h1400;
             end
 
             // after the decoder was started, change address to the next buffer
@@ -196,10 +197,11 @@ module audioplayer (
             end
 
             if (audio_fifo_output_enabled && decoder_idle && !decoder_idle_q) begin
+                $display("finished_buffer_playback_latched",);
                 finished_buffer_playback_latched <= 1;
             end
 
-            if (finished_buffer_playback || stop_playback) begin
+            if (finished_buffer_playback || abort_playback) begin
                 finished_buffer_playback_latched <= 0;
             end
 

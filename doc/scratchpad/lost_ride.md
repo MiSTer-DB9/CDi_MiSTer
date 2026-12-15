@@ -1,5 +1,7 @@
 # Analysis of Lost Ride
 
+## Timing of Window update
+
 @00407FB2(kernel)   Found cdi_LostRide module at $dd7710 (revision 1, crc $B1DE13, 125950 bytes)
 
 4076ec
@@ -65,13 +67,119 @@ At df6bca event handler for MPEG?
 At df0de2 another event handler for MPEG?
 
 
-(short*)-0x3206,A6 / d04dfa is preloaded with FE80 when loading a save file
+    (short*)-0x3206,A6 / d04dfa is preloaded with FE80 when loading a save file
 
-(short*)-0x3206,A6 is
-  written at de1cc4 during loading of save
-  read at 0xdde562 even when paused but also during game
-  read at de273c during game
+    (short*)-0x3206,A6 is
+    written at de1cc4 during loading of save
+    read at 0xdde562 even when paused but also during game
+    read at de273c during game
 
 
-  
+## Too fast playback after map close
+
+Present since Timesync rework with release 20260807 git hash 8894b795f0b85956127372e5172b73278aea3655
+
+It is not that special. Just playback from CD using PCLs with Normal playback speed without sync.
+
+It might be possible that the position on disk for the first playable area is this
+
+    Syscall @ df087a 88 I$Seek 00000007 03520800 03520800 00000003 f5022001 00000001 0000bca0 00000000  00d06e18 00000000 00d03aa4 00dffd90 00d0bc98 00d0bad6 00d08000 00dfd428
+
+
+    cat backup_lostride/log_close_map | grep -e " MV_" -e bmp
+
+    Written video_671.bmp
+    Written video_672.bmp
+    Syscall @ ded56e 8e I$SetStt 00000003 0000010e 00000001 00000000 00000000 00000000 ffffffff 00000000  00d06a10 00d0fed0 00d10630 00dffd90 00d03b4e 00d0bb16 00d08000 00dfd428 SetStt MV_Play
+    Written video_673.bmp
+    Written video_674.bmp
+    Written video_675.bmp
+    Written video_676.bmp
+    Written video_677.bmp
+    Written video_678.bmp
+    Written video_679.bmp
+    FMV Writing 5/fmv_022.bmp at Fifo Level 3421 at Frame Level 4 2 0 I 0
+    Written video_680.bmp
+    Written video_681.bmp
+    ...
+    Syscall @ ded50c 8e I$SetStt 00000003 00d0010d 00000001 00000003 00000000 00000024 0000bca0 00000000  00d06e18 00000000 00d042be 00dffd90 00d0bc98 00d0bb9e 00d08000 00dfd428 SetStt MV_Pause
+    FMV Writing 5/fmv_169.bmp at Fifo Level 26299 at Frame Level 5 2 2 P 9
+    Written video_978.bmp
+    Written video_979.bmp
+    FMV Writing 5/fmv_170.bmp at Fifo Level 25534 at Frame Level 5 2 2 P 10
+    Written video_980.bmp
+    Written video_981.bmp
+    ...
+    Written video_992.bmp
+    Written video_993.bmp
+    FMV Writing 5/fmv_174.bmp at Fifo Level 4014 at Frame Level 1 2 6 P 14
+    Written video_994.bmp
+    ...
+    Written video_1040.bmp
+    Syscall @ ded2fa 8e I$SetStt 00000003 00000105 00000000 00000003 00000000 00000024 0000bca0 00000000  0007aa0c 00000000 00d104f0 00dffd90 00d0bc98 00d0bb9e 00d08000 00dfd428 SetStt MV_Continue
+    Written video_1041.bmp
+    Written video_1042.bmp
+    FMV Writing 5/fmv_175.bmp at Fifo Level 4584 at Frame Level 1 2 7 P 15
+    Written video_1043.bmp
+    Written video_1044.bmp
+
+
+## Which components of MV_Info() are used in game
+
+MV_Status is never used. But how does the game know what is happening?
+MV_Info is at least called.
+
+    cat log5 | grep -e "MVmapDesc Read" -e MV_P -e "/fmv_"
+
+What I hate about this? The entries of MVmapDesc are not read ingame. So, how does the game even know what is happening? Just a guess? Only by counting events?
+
+## The mystery of the glitch on the right
+
+This is even present on real hardware. On the right side of the screen, there is a column of pixels that shouldn't be there.
+They look like they come from the left side of the image, almost like the width of the frame is wrong.
+
+But the same is also present on real hardware.
+
+## Weird stutter even before the first pause and resume (an issue on real hardware since rev 23550149)
+
+After getting the timing of the window updates right and even writing a SIL test for it, it seems during actual
+gameplay, there is some stutter still. That is actually new. I'm not sure when that was introduced.
+The interesting part is that the stutter is absent during the SIL test in Verilator. It is only visible
+when running on the MiSTer, even when running the exact same test.
+
+    261005 88dcea0b  No stutter but weird speedup after resume. Also total frame desync with overlays. Frame skipping still present here.
+    ------ dbb9fa5b  No stutter. Only stutter after pause and resume like real machine.
+    ------ 3678b2a9  Stutters on FPGA
+    ------ a59880a0  Stutters on FPGA
+    261107 23550149  Stutter is occuring together with the timing fixes. Only on FPGA?
+    261113 f39a3ade  Still occuring. But there was also no change at that part.
+
+I did wonder if I had better versions in the past that peaked at this game
+
+    260829 Totally broken and too fast after resume
+    260810 Totally broken and too fast after resume
+    260720 Not too fast after resume, but out of sync and glitchy
+    260222 Not too fast after resume, but out of sync and glitchy (named the Lost Ride update)
+
+It seems not...
+
+    
+## Error conditions
+
+### Showing a weirdly side positioned footage without HUD after a fork
+
+During this error condition, the game is not showing the HUD and is also not controllable.
+It seems to occur after a fork in the road when paused before.
+After the game has resolved the issue by restarting the video, existing out-of-sync issues are gone until pausing again.
+
+## Error condition of being out-of-sync with the footage
+
+The black squares to hide the arrows are no longer matching the MPEG footage.
+Occurs after pausing the game once.
+
+## Error condition of restarting the video after resuming from pause
+
+Before pausing, the game plays some more frames even so the map is already visible.
+This matches known issues with MV_Pause() with my own examples, since the number of PICs in FIFO were too high.
+
 

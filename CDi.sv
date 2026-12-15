@@ -27,7 +27,7 @@ module emu (
     input RESET,
 
     //Must be passed to hps_io module
-    inout [48:0] HPS_BUS,
+    inout [45:0] HPS_BUS,
 
     //Base video clock. Usually equals to CLK_SYS.
     output CLK_VIDEO,
@@ -57,6 +57,12 @@ module emu (
     output        HDMI_FREEZE,
     output        HDMI_BLACKOUT,
     output        HDMI_BOB_DEINT,
+
+    input [ 5:0] LFB_FMT,
+    input [31:0] LFB_BASE,
+    input [11:0] LFB_WIDTH,
+    input [11:0] LFB_HEIGHT,
+    input [13:0] LFB_STRIDE,
 
 `ifdef MISTER_FB
     // Use framebuffer in DDRAM
@@ -249,7 +255,7 @@ wire  [15:0] joy_raw_payload;
 // [MiSTer-DB9 BEGIN] - DB9/SNAC8 support: probe-gating wires
 // SNAC cores: replace 1'b0 with the core's SNAC enable expression so SNAC
 // preempts the joydb wrapper on shared USER_IO pins. Default 1'b0 is no-op.
-wire         snac_active     = 1'b0;
+wire         snac_active     = snac_enable_split_port | snac_enable_infrared;
 // MT32-pi probe-suppression gate. Auto-detected from MT32 signals declared
 // elsewhere in this file (mt32_disable / mt32_use / mt32_on_primary). Hand-edit
 // if the heuristic missed your core's gate expression. Suppresses the OSD-open
@@ -267,10 +273,10 @@ wire  [15:0] db9_remap_din;
 // [MiSTer-DB9 END]
 // [MiSTer-DB9 BEGIN] - DB9 remap factory default (used until Main_MiSTer streams UIO 0xFD)
 // Derived from CONF_STR J1, same rule as db9_map.cpp; lets the core work on a stock MiSTer binary.
-// DB15:  B1=A, B2=B, B1+B2=C
-// DB9MD: B1=A, B2=B, B1+B2=C
-wire  [35:0] db9_remap_default_db15  = 36'hFFFFFF654;
-wire  [35:0] db9_remap_default_db9md = 36'hFFFFFF654;
+// DB15:  B1=A, B2=B, B1+B2=C, Alt B1=D
+// DB9MD: B1=A, B2=B, B1+B2=C, Alt B1=X
+wire  [35:0] db9_remap_default_db15  = 36'hFFFFF7654;
+wire  [35:0] db9_remap_default_db9md = 36'hFFFFF7654;
 // [MiSTer-DB9 END]
 joydb joydb (
   .clk             ( CLK_JOY         ),
@@ -299,7 +305,7 @@ joydb joydb (
   .joy_raw         ( joy_raw_payload )
 );
 
-assign USER_OUT = USER_OUT_DRIVE;
+assign USER_OUT[7] = USER_OUT_DRIVE[7]; // DB9 8th pin; USER_OUT[6:0] driven by the SNAC-priority fall-through block below
 // [MiSTer-DB9 END]
 
 
@@ -311,7 +317,7 @@ assign USER_OUT = USER_OUT_DRIVE;
     // Direct mapping: [3:0]=UDLR, [4]=A/B1, [5]=B/B2, [6]=C/B1+B2
     // [MiSTer-DB9 BEGIN] - DB9/SNAC8 support: joystick mux with OSD guard
     wire [15:0] JOY0 = joydb_1ena ?
-        (OSD_STATUS ? 16'b0 : joydb_1_mapped[6:0])
+        (OSD_STATUS ? 16'b0 : joydb_1_mapped[7:0])
         : JOY0_USB;
     // [MiSTer-DB9 END]
 
@@ -325,26 +331,29 @@ assign USER_OUT = USER_OUT_DRIVE;
         "-;",
 
         "P1,Audio & Video;",
-        "P1O[4],Video Region,PAL,NTSC;",
+        "P1O[4],Video Region,PAL (50 Hz),NTSC (60 Hz);",
         "P1O[33:32],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
         "P1O[35:34],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
-        "P1O[39],Vertical Crop,Off,On(270);",
-        "P1O[10:9],RGB Scale,0-255,16-235,16-255;",
+        "P1O[43:42],Vertical Crop,Off,On(270),On(216);",
+        "P1O[40],CLUT Bits,Original(18),24;",
+        "P1O[41],Crop ST border,No,Yes;",
+        "P1-;",
+        "P1O[26:24],Audio Mixing,Original,CDIC unmixed,VMPEG unmixed,VMPEG Left,VMPEG Right;",
 
         "P2,Debug Options;",
         "P2-;",
         "P2F1,ROM,Replace Boot ROM;",
-        "P2O[2],Disable Audio Att.,No,Yes;",
-        "P2O[3],UART Fake Space,No,Yes;",
         "P2O[7:6],Force Video Plane,Original,A,B,DVC;",
-        "P2O[12],SERVO Audio CD,No,Yes;",
         "P2O[17],Disable VCD pixel clock,No,Yes;",
         "P2O[18],Activate VCD filter,Yes,No;",
-        "P2O[19],CD image live update,No,Yes;",
+        "P2O[27],CD image live update,No,Yes;",
+        "P2O[12],SERVO Audio CD,No,Yes;",
+        "P2O[3],UART Fake Space,No,Yes;",
 
         "P3,Hardware Config;",
         "P3-;",
-        "P3O[15],Ports, P1 Front + UART Back, P1 Back + P2 Front;",
+        "P3O[15],Ports,P1 Front + UART Back,P1 Back + P2 Front;",
+        "P3O[23:22],SNAC,Disabled,Only Ir RC5,Front Split Port,Back Port;",
         "P3O[5],Overclock input device,No,Yes;",
         "P3O[13],Disable VMPEG DVC,No,Yes;",
         "P3-;",
@@ -358,7 +367,9 @@ assign USER_OUT = USER_OUT_DRIVE;
         "O[14],Autoplay,Yes,No;",
 
         // [MiSTer-DB9 BEGIN] - DB9/SNAC8 support
+        // [MiSTer-DB9-Pro BEGIN] - Saturn-first joy_type (canonical bit notation; 1P-only)
         "O[127:126],UserIO Joystick,Off,Saturn,DB9MD,DB15;",
+        // [MiSTer-DB9-Pro END]
         "-;",
         // [MiSTer-DB9 END]
 
@@ -368,8 +379,8 @@ assign USER_OUT = USER_OUT_DRIVE;
         "R[0],Reset and close OSD;",
         "v,0;",  // [optional] config version 0-99. 
                  // If CONF_STR options are changed in incompatible way, then change version number too,
-        "J1,B1,B2,B1+B2;",
-        "jn,B,A,Y;",
+        "J1,B1,B2,B1+B2,Alt B1;",
+        "jn,B,A,Y,X;",
         // so all options will get default values on first start.
         "I,",
         "NvRAM saved;",
@@ -383,10 +394,10 @@ assign USER_OUT = USER_OUT_DRIVE;
 
     wire [ 10:0] ps2_key;
 
-    wire [ 15:0] JOY0_USB  /*verilator public_flat_rw*/;
-    wire [ 15:0] JOY1  /*verilator public_flat_rw*/;
-    wire [ 15:0] JOY0_ANALOG  /*verilator public_flat_rw*/;
-    wire [ 15:0] JOY1_ANALOG  /*verilator public_flat_rw*/;
+    bit  [ 15:0] JOY0_USB  /*verilator public_flat_rw*/;  // [MiSTer-DB9] renamed for DB9/SNAC8 mux
+    bit  [ 15:0] JOY1  /*verilator public_flat_rw*/;
+    bit  [ 15:0] JOY0_ANALOG  /*verilator public_flat_rw*/;
+    bit  [ 15:0] JOY1_ANALOG  /*verilator public_flat_rw*/;
 
     wire [ 24:0] MOUSE  /*verilator public_flat_rw*/;
 
@@ -440,7 +451,67 @@ assign USER_OUT = USER_OUT_DRIVE;
         nvram_media_change_q <= nvram_media_change;
     end
 
-`ifndef VERILATOR
+
+
+`ifdef VERILATOR
+    bit debug_uart_fake_space  /*verilator public_flat_rw */;
+    bit tvmode_ntsc  /*verilator public_flat_rw */;
+    bit overclock_pointing_device = 1;
+    bit [1:0] debug_force_video_plane = 0;
+    bit enable_reset_on_nvram_img_mount = 0;
+    bit enable_reset_on_cd_img_mount = 0;
+    bit audio_cd_in_tray  /*verilator public_flat_rw */ = 0;
+    bit config_disable_cpu_starve  /*verilator public_flat_rw */ = 1;
+    bit config_rgb888  /*verilator public_flat_rw */ = 1;
+    bit config_auto_play  /*verilator public_flat_rw */ = 1;
+    bit config_disable_vmpeg = 0;
+    bit config_crop_st = 1;
+    bit config_first_player_back_port = 0;
+    bit config_disable_seek_time  /*verilator public_flat_rw */ = 1;
+    bit debug_disable_vcd_clock = 0;
+    bit debug_activate_vcd_filter = 1;
+    bit [2:0] pointing_dev_speed = 0;
+    wire snac_enable_split_port = 0;
+    wire snac_enable_infrared = 0;
+    wire [2:0] config_audio_mixing = 0;
+    wire [1:0] snac_mode = 0;
+`else
+    // !!! All status flags must be used here in order to ensure that nothing overlaps !!!
+
+    // Status seems to be all zero after reset
+    // Should be considered for defining the default
+    wire debug_uart_fake_space = status[3];
+    wire tvmode_ntsc = status[4];
+    wire overclock_pointing_device = status[5];
+    wire [1:0] debug_force_video_plane = status[7:6];
+    wire enable_reset_on_nvram_img_mount = !status[8];
+    wire config_disable_cpu_starve = status[11];
+    wire config_rgb888 = status[40];
+    wire audio_cd_in_tray = status[12];
+    bit config_disable_vmpeg = 0;  // synced status[13];
+    wire config_auto_play = !status[14];
+    wire config_first_player_back_port = status[15];
+    wire config_disable_seek_time = status[16];
+    wire debug_disable_vcd_clock = status[17];
+    wire debug_activate_vcd_filter = !status[18];
+    wire [2:0] pointing_dev_speed = status[21:19];
+    wire [1:0] snac_mode = status[23:22];
+    wire snac_enable_split_port = snac_mode == 2;
+    wire snac_enable_infrared = snac_mode != 0;
+    wire [2:0] config_audio_mixing = status[26:24];
+    wire enable_reset_on_cd_img_mount = !status[27];
+
+    wire [1:0] ar = status[33:32];
+    wire [1:0] video_freak_scale = status[35:34];
+    wire [1:0] vcrop_en = status[43:42];
+    wire config_crop_st = status[41];
+
+
+    always_ff @(posedge clk_sys) begin
+        // only change during resets
+        if (cditop_reset) config_disable_vmpeg <= status[13];
+    end
+
     hps_io #(
         .CONF_STR(CONF_STR),
         .WIDE(1),
@@ -450,7 +521,7 @@ assign USER_OUT = USER_OUT_DRIVE;
         .clk_sys  (clk_sys),
         .HPS_BUS  (HPS_BUS),
         .EXT_BUS  (),
-        .gamma_bus(),
+        .gamma_bus(gamma_bus),
 
         .forced_scandoubler(forced_scandoubler),
 
@@ -507,19 +578,29 @@ assign USER_OUT = USER_OUT_DRIVE;
         .RTC(hps_rtc)
     );
 
-    wire [1:0] ar = status[33:32];
-    wire vcrop_en = status[39];
+    // Cropping has multiple purposes
+    // 1. Allow integer scaling with 1080p
+    // 2. Remove safety margins that would not be perceivable on real CRTs due to overscan
+    bit [11:0] crop_size;
+    always_comb begin
+        crop_size = 0;  // No crop
+        case (vcrop_en)
+            1: crop_size = 10'd270;  // 1080/4. Might be good for 50 Hz
+            2: crop_size = 10'd216;  // 1080/5. Might be good for 60 Hz
+        endcase
+    end
 
     video_freak video_freak (
         .*,
+        .VGA_VS(VSync),
+        .VGA_DE(video_de),
         .VGA_DE_IN(~(HBlank | VBlank)),
         .ARX((!ar) ? 13'd4 : (13'(ar) - 13'd1)),
         .ARY((!ar) ? 13'd3 : 13'd0),
-        .CROP_SIZE(vcrop_en ? 10'd270 : 10'd0),
-        .CROP_OFF(0),
-        .SCALE(status[35:34])
+        .CROP_SIZE(crop_size),
+        .CROP_OFF(0),  // TODO Not sure about the offset yet
+        .SCALE(video_freak_scale)
     );
-
 `endif
 
     ///////////////////////   CLOCKS   ///////////////////////////////
@@ -719,6 +800,7 @@ assign USER_OUT = USER_OUT_DRIVE;
         else if (cd_hps_req) cd_hps_req_during_power_cycle <= 1;
     end
 
+    /* verilator tracing_off */
     sdram sdram (
         .*,
         .init(0),  //~clock_locked),
@@ -735,6 +817,7 @@ assign USER_OUT = USER_OUT_DRIVE;
         .burst(prepare_sdram ? 1'b0 : sdram_burst),
         .burstdata_valid(sdram_burstdata_valid)
     );
+    /* verilator tracing_on */
 
 `ifdef VERILATOR
     // DDR3 simulation
@@ -848,60 +931,24 @@ assign USER_OUT = USER_OUT_DRIVE;
     end
 `endif
 
-`ifdef VERILATOR
-    bit debug_uart_fake_space  /*verilator public_flat_rw*/;
-    bit tvmode_ntsc  /*verilator public_flat_rw*/;
-    wire overclock_pointing_device = 1;
-    wire [1:0] debug_force_video_plane = 0;
-    wire enable_reset_on_nvram_img_mount = 0;
-    wire enable_reset_on_cd_img_mount = 0;
-    wire [1:0] debug_limited_to_full = 0;
-    wire audio_cd_in_tray = 0;
-    wire config_disable_cpu_starve = 1;
-    wire config_auto_play  /*verilator public_flat_rw*/ = 1;
-    bit config_disable_vmpeg = 0;
-    wire config_first_player_back_port = 0;
-    wire config_disable_seek_time = 1;
-    wire debug_disable_vcd_clock = 0;
-    wire debug_activate_vcd_filter = 1;
-    wire [2:0] pointing_dev_speed = 0;
-`else
-    // Status seems to be all zero after reset
-    // Should be considered for defining the default
-    wire debug_uart_fake_space = status[3];
-    wire tvmode_ntsc = status[4];
-    wire overclock_pointing_device = status[5];
-    wire [1:0] debug_force_video_plane = status[7:6];
-    wire enable_reset_on_nvram_img_mount = !status[8];
-    wire enable_reset_on_cd_img_mount = !status[19];
-    wire [1:0] debug_limited_to_full = status[10:9];
-    wire config_disable_cpu_starve = status[11];
-    wire audio_cd_in_tray = status[12];
-    bit config_disable_vmpeg = 0;
-    wire config_auto_play = !status[14];
-    wire config_first_player_back_port = status[15];
-    wire config_disable_seek_time = status[16];
-    wire debug_disable_vcd_clock = status[17];
-    wire debug_activate_vcd_filter = !status[18];
-    wire [2:0] pointing_dev_speed = status[21:19];
-
-    always_ff @(posedge clk_sys) begin
-        // only change during resets
-        if (cditop_reset) config_disable_vmpeg <= status[13];
-    end
-`endif
 
     wire HBlank;
     wire HSync;
     wire VBlank;
     wire VSync;
     wire ce_pix;
+    wire [21:0] gamma_bus;
+    wire video_de;
+    wire video_f1;
     wire [7:0] r  /*verilator public_flat_rd*/;
     wire [7:0] g  /*verilator public_flat_rd*/;
     wire [7:0] b  /*verilator public_flat_rd*/;
 
     bytestream slave_serial_out ();
     bytestream slave_serial_in ();
+    bytestream snac_rxd2_stream ();
+    bytestream virtual_front_rxd2 ();
+
     wire slave_rts;
 
     bytestream scc68070_bypass_serial_out ();
@@ -914,19 +961,19 @@ assign USER_OUT = USER_OUT_DRIVE;
         .mister_joystick(config_first_player_back_port ? JOY1 : JOY0),
         .mister_joystick_analog(config_first_player_back_port ? JOY1_ANALOG : JOY0_ANALOG),
         .mister_mouse(config_first_player_back_port ? 0 : MOUSE),
-        .rts(slave_rts),
-        .serial_out(slave_serial_in),
+        .rts(forced_rts_flag | slave_rts),
+        .serial_out(virtual_front_rxd2),
         .overclock(overclock_pointing_device),
         .speed_setting(pointing_dev_speed)
     );
 
-    // ""INPUT 2" port at the back of a CDI 210/05
+    // "INPUT 2" port at the back of a CDI 210/05
     pointing_device pointing_dev_back (
         .clk(clk_sys),
         .mister_joystick(config_first_player_back_port ? JOY0 : JOY1),
         .mister_joystick_analog(config_first_player_back_port ? JOY0_ANALOG : JOY1_ANALOG),
         .mister_mouse(config_first_player_back_port ? MOUSE : 0),
-        .rts(config_first_player_back_port ? scc68070_rts : 1'b1),
+        .rts(forced_rts_flag | (config_first_player_back_port ? scc68070_rts : 1'b1)),
         .serial_out(scc68070_bypass_serial_in),
         .overclock(overclock_pointing_device),
         .speed_setting(pointing_dev_speed)
@@ -940,6 +987,7 @@ assign USER_OUT = USER_OUT_DRIVE;
     wire cd_data_valid;
     wire cd_stop_sector_delivery;
 
+    /* verilator tracing_off */
     hps_cd_sector_cache hps_cd_sector_cache (
         .clk(clk_sys),
         .reset(cditop_reset),
@@ -962,13 +1010,86 @@ assign USER_OUT = USER_OUT_DRIVE;
 
         .config_disable_seek_time
     );
+    /* verilator tracing_on */
+
+    wire forced_snac_rts;
+    wire forced_rts_flag;
+
+    // Comments represent the USB 3.0 signal name
+    // together with the split port name
+    // [MiSTer-DB9 BEGIN] - SNAC-priority: drive native CDi serial peripheral
+    // pins only when a CDi peripheral is selected (snac_active); otherwise the
+    // pins fall through to the joydb wrapper output (USER_OUT_DRIVE) so DB9MD/
+    // DB15/Saturn + the OSD-open autodetect probe still work.
+    assign USER_OUT[0] = snac_active ? 1'b1 : USER_OUT_DRIVE[0];  // D+, RXD2
+    assign USER_OUT[1] = snac_active ? 1'b1 : USER_OUT_DRIVE[1];  // D-, RXD1
+    assign USER_OUT[2] = snac_active ? 1'b1 : USER_OUT_DRIVE[2];  // TX-, CTS1
+    assign USER_OUT[3] = snac_active ? 1'b1 : USER_OUT_DRIVE[3];  // GND DRAIN, RTS1
+    assign USER_OUT[4] = snac_active ? ~(slave_rts | forced_snac_rts) : USER_OUT_DRIVE[4];  // RX+, RTS2
+    assign USER_OUT[5] = snac_active ? 1'b1 : USER_OUT_DRIVE[5];  // RX-, TXD1
+    assign USER_OUT[6] = snac_active ? 1'b1 : USER_OUT_DRIVE[6];  // TX+, RC-Eye
+    // [MiSTer-DB9 END]
+
+    rts_forcer rtsforcer (
+        .clk(clk_sys),
+        .config_state({snac_mode, config_first_player_back_port}),
+        .rts_flag(forced_rts_flag),
+        .rts_snac(forced_snac_rts)
+    );
+
+    wire snac_rxd2;
+    wire snac_rc_eye;
+
+    // To avoid metastability issues with external input
+    signal_cross_domain deboune_snac_rxd2 (
+        .clk_a(clk_sys),
+        .signal_in_clk_a(~USER_IN[0]),
+        .clk_b(clk_sys),
+        .signal_out_clk_b(snac_rxd2)
+    );
+
+    // To avoid metastability issues with external input
+    signal_cross_domain deboune_rc_eye (
+        .clk_a(clk_sys),
+        .signal_in_clk_a(USER_IN[6]),
+        .clk_b(clk_sys),
+        .signal_out_clk_b(snac_rc_eye)
+    );
+
+    // The SLAVE has no real UART at the moment
+    // We fake it externally
+    uart_rx #(
+        .CLK_FRE  (30),
+        .BAUD_RATE(1200)
+    ) snac_uart_rxd2 (
+        .clk          (clk_sys),
+        .rst_n        (!cditop_reset),
+        .rx_data      (snac_rxd2_stream.data),
+        .rx_data_valid(snac_rxd2_stream.write),
+        .rx_data_ready(1'b1),                    // always ready
+        .rx_pin       (snac_rxd2)
+    );
+
+    // Connects the SLAVE RXD either to SNAC or the virtual pointing device
+    bytestream_mux slave_rxd_mux (
+        .use_b(snac_enable_split_port),
+        .a(virtual_front_rxd2),
+        .b(snac_rxd2_stream),
+        .dst(slave_serial_in)
+    );
 
     wire fail_not_enough_words;
     wire fail_too_much_data;
-    wire debug_irq_hangup;
 
-    // TODO requires connection and testing with real photo diode
-    wire rc_eye  /*verilator public_flat_rw*/;
+    wire rc_eye_double_debounce;
+    wire rc_eye = snac_enable_infrared && rc_eye_double_debounce;
+
+    // It is unclear whether this is really required. For now it doesn't hurt.
+    rc5_debouncer rc5debounce (
+        .clk(clk_sys),
+        .in (snac_rc_eye),
+        .out(rc_eye_double_debounce)
+    );
 
     ddr_if ddr_host ();
 
@@ -997,9 +1118,8 @@ assign USER_OUT = USER_OUT_DRIVE;
         .debug_disable_vcd_clock,
         .debug_activate_vcd_filter,
         .debug_force_video_plane,
-        .debug_limited_to_full,
         .audio_cd_in_tray,
-        .debug_disable_audio_attenuation(status[2]),
+        .config_audio_mixing,
 
         .ce_pix(ce_pix),
 
@@ -1007,7 +1127,7 @@ assign USER_OUT = USER_OUT_DRIVE;
         .HSync (HSync),
         .VBlank(VBlank),
         .VSync (VSync),
-        .vga_f1(VGA_F1),
+        .vga_f1(video_f1),
 
         .vidout(cdi_video_out),
 
@@ -1055,7 +1175,7 @@ assign USER_OUT = USER_OUT_DRIVE;
         .cd_sector_tick(cd_sector_tick),
         .cd_sector_delivered(cd_sector_delivered),
 
-        .cd_img_mount(cd_img_mount),
+        .cd_img_mount  (cd_img_mount),
         .cd_img_mounted(cd_img_mounted),
         .tray_is_closed,
 
@@ -1065,24 +1185,49 @@ assign USER_OUT = USER_OUT_DRIVE;
         .fail_not_enough_words(fail_not_enough_words),
         .fail_too_much_data(fail_too_much_data),
         .config_disable_cpu_starve,
+        .config_rgb888,
         .config_auto_play,
         .config_disable_vmpeg(config_disable_vmpeg),
+        .config_crop_st(config_crop_st),
 
         .hps_rtc(hps_rtc)
     );
 
 
     assign CLK_VIDEO = clk_sys;
-    assign CE_PIXEL = ce_pix;
+    assign CE_PIXEL  = ce_pix;
 `ifdef VERILATOR
     // when the videofreak is not used.
-    assign VGA_DE = ~(HBlank | VBlank);
+    assign video_de = ~(HBlank | VBlank);
+    // The simulator has no HPS interface to load or enable gamma curves.
+    assign gamma_bus[20:0] = {clk_sys, 20'd0};
 `endif
-    assign VGA_HS = HSync;
-    assign VGA_VS = VSync;
-    assign VGA_R = r;
-    assign VGA_G = g;
-    assign VGA_B = b;
+
+    // ce_pix runs every two clocks, requiring the parallel gamma lookup.
+    // Keep RGB, sync, cropped display enable and field on the same pixel.
+    gamma_fast gamma (
+        .clk_vid(CLK_VIDEO),
+        .ce_pix(ce_pix),
+        .gamma_bus(gamma_bus),
+        .HSync(HSync),
+        .VSync(VSync),
+        .HBlank(HBlank),
+        .VBlank(VBlank),
+        .DE(video_de),
+        .RGB_in({r, g, b}),
+        .HSync_out(VGA_HS),
+        .VSync_out(VGA_VS),
+        .HBlank_out(),
+        .VBlank_out(),
+        .DE_out(VGA_DE),
+        .RGB_out({VGA_R, VGA_G, VGA_B})
+    );
+
+    reg [1:0] video_f1_delay;
+    always @(posedge CLK_VIDEO) begin
+        if (ce_pix) video_f1_delay <= {video_f1_delay[0], video_f1};
+    end
+    assign VGA_F1 = video_f1_delay[1];
 
     // ----- NvRAM Backup and Restore Handling -----
 
@@ -1213,4 +1358,68 @@ assign USER_OUT = USER_OUT_DRIVE;
         endcase
     end
 
+endmodule
+
+// It is unclear whether this is really required. For now it doesn't hurt.
+module rc5_debouncer (
+    input clk,
+    input in,
+    output bit out
+);
+    // The shortest pulse of RC5 is 439 microseconds
+    // These are 13170 30 MHz ticks
+    // We are going for 1024 ticks here to have a filter of 34 microseconds
+    // Or let's only use 512 for half of it.
+
+    bit [8:0] count;
+
+    always_ff @(posedge clk) begin
+        if (in && count != '1) count <= count + 1;
+        else if (!in && count != '0) count <= count - 1;
+
+        if (count[8:7] == 3) out <= 1;
+        if (count[8:7] == 0) out <= 0;
+    end
+endmodule
+
+// When replugging the controllers, we should force
+// an RTS low phase to reset them.
+module rts_forcer (
+    input clk,
+    input [2:0] config_state,
+    output bit rts_flag,  // only a single clock cycle
+    output rts_snac  // >10ms time for SNAC
+);
+
+    // According to "Technical Info Pointing Devices"
+    // Device ID timing, the minimium RTS negation time
+    // is 10ms without a defined maximum.
+    // A 19 bit counter should work here.
+    // It will start at 320000 and count down
+
+    bit [18:0] count;
+    bit [ 2:0] config_state_q;
+
+    assign rts_snac = count != 0;
+
+    always_ff @(posedge clk) begin
+        config_state_q <= config_state;
+        rts_flag <= 0;
+
+        if (config_state_q != config_state) begin
+            count <= 320000;
+            rts_flag <= 1;
+        end else if (count != 0) count <= count - 1;
+    end
+
+endmodule
+
+module bytestream_mux (
+    input use_b,
+    bytestream.sink a,
+    bytestream.sink b,
+    bytestream.source dst
+);
+    assign dst.write = use_b ? b.write : a.write;
+    assign dst.data  = use_b ? b.data : a.data;
 endmodule

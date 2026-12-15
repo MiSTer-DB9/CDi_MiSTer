@@ -10,7 +10,7 @@ Coming from https://github.com/cdifan/cdichips/blob/master/ims66490cdic.md
     1E00 - 27ff     Unknown ?      (0xa00 (2560) in size)   Word Adr 0f00
     2800 - 31FF 	ADPCM buffer 0 (0xa00 (2560) in size)   Word Adr 1400
     3200 - 3BFF 	ADPCM buffer 1 (0xa00 (2560) in size)   Word Adr 1900
-    3C00 - 3FFE 	Register area  (0x400 (1024) in size)
+    3C00 - 3FFE 	Register area  (0x400 (1024) in size)   Word Adr 1e00
 
 ### Registers
 
@@ -37,7 +37,7 @@ These are maybe the only real registers of the CDIC
 
 ## MAME behaviour with data
 
-No datahseets available. Will use software emulation of MAME for reconstruction.
+No datasheets available. Will use software emulation of MAME for reconstruction.
 
 First usage in MAME when "Frog Feast" disc is inserted
 
@@ -198,7 +198,6 @@ Data Buffer Register[15] Set bit to transfer command register to shadow command 
 Data Buffer Register[2] Related to Audio?
 Data Buffer Register[0] Is toggled after reading a sector. Ensures double buffering is used
 
-
 ## Inspirations
 
 https://raw.githubusercontent.com/MiSTer-devel/MegaCD_MiSTer/master/MegaCD.sv
@@ -276,37 +275,37 @@ The same, but *4 ! Cool
 
 ## Frog Feast
 
-[:cdic] ':maincpu' (0042A2D6): cdic_w: File Register = 0100 & ffff
-[:cdic] ':maincpu' (0042A2DC): cdic_w: Channel Register (MSW) = 0000 & ffff
-[:cdic] ':maincpu' (0042A2DC): cdic_w: Channel Register (LSW) = 0001 & ffff
-[:cdic] ':maincpu' (0042A2EC): cdic_w: Audio Channel Register = 0001 & ffff
-[:cdic] ':maincpu' (0042A304): cdic_w: Time Register (MSW) = 0035 & ffff
-[:cdic] ':maincpu' (0042A304): cdic_w: Time Register (LSW) = 4400 & ffff
+    [:cdic] ':maincpu' (0042A2D6): cdic_w: File Register = 0100 & ffff
+    [:cdic] ':maincpu' (0042A2DC): cdic_w: Channel Register (MSW) = 0000 & ffff
+    [:cdic] ':maincpu' (0042A2DC): cdic_w: Channel Register (LSW) = 0001 & ffff
+    [:cdic] ':maincpu' (0042A2EC): cdic_w: Audio Channel Register = 0001 & ffff
+    [:cdic] ':maincpu' (0042A304): cdic_w: Time Register (MSW) = 0035 & ffff
+    [:cdic] ':maincpu' (0042A304): cdic_w: Time Register (LSW) = 4400 & ffff
 
 
-CDIC CD Data 0500     0 00ff WE:0
-CDIC CD Data 0500     1 ffff WE:0
-CDIC CD Data 0500     2 ffff WE:0
-CDIC CD Data 0500     3 ffff WE:0
-CDIC CD Data 0500     4 ffff WE:0
-CDIC CD Data 0500     5 ff00 WE:0
-CDIC CD Data 0500     6 0035 WE:1 Time Code    Time Code
-CDIC CD Data 0501     7 4402 WE:1 Time Code     Mode 2
-CDIC CD Data 0502     8 0100 WE:1 File           Channel
-CDIC CD Data 0503     9 6411 WE:1 Submode Audio   Coding 8 bps, stereo
-CDIC CD Data 0504    10 0100 WE:1 Repeat Above
-CDIC CD Data 0505    11 6411 WE:1 Repeat Above
-Switching to Audio k8Bps k37Khz kStereo
-CDIC CD Data 1e00    12 0808 WE:1
-CDIC CD Data 1e01    13 0808 WE:1
-CDIC CD Data 1e02    14 0808 WE:1
-CDIC CD Data 1e03    15 0808 WE:1
-CDIC CD Data 1e04    16 0808 WE:1
-CDIC CD Data 1e05    17 0808 WE:1
-CDIC CD Data 1e06    18 0808 WE:1
-CDIC CD Data 1e07    19 0808 WE:1
-CDIC CD Data 1e08    20 00ff WE:1
-CDIC CD Data 1e09    21 0000 WE:1
+    CDIC CD Data 0500     0 00ff WE:0
+    CDIC CD Data 0500     1 ffff WE:0
+    CDIC CD Data 0500     2 ffff WE:0
+    CDIC CD Data 0500     3 ffff WE:0
+    CDIC CD Data 0500     4 ffff WE:0
+    CDIC CD Data 0500     5 ff00 WE:0
+    CDIC CD Data 0500     6 0035 WE:1 Time Code    Time Code
+    CDIC CD Data 0501     7 4402 WE:1 Time Code     Mode 2
+    CDIC CD Data 0502     8 0100 WE:1 File           Channel
+    CDIC CD Data 0503     9 6411 WE:1 Submode Audio   Coding 8 bps, stereo
+    CDIC CD Data 0504    10 0100 WE:1 Repeat Above
+    CDIC CD Data 0505    11 6411 WE:1 Repeat Above
+    Switching to Audio k8Bps k37Khz kStereo
+    CDIC CD Data 1e00    12 0808 WE:1
+    CDIC CD Data 1e01    13 0808 WE:1
+    CDIC CD Data 1e02    14 0808 WE:1
+    CDIC CD Data 1e03    15 0808 WE:1
+    CDIC CD Data 1e04    16 0808 WE:1
+    CDIC CD Data 1e05    17 0808 WE:1
+    CDIC CD Data 1e06    18 0808 WE:1
+    CDIC CD Data 1e07    19 0808 WE:1
+    CDIC CD Data 1e08    20 00ff WE:1
+    CDIC CD Data 1e09    21 0000 WE:1
 
 
 For Audio,
@@ -335,6 +334,24 @@ XA 4 BPS doubles the the interval compared to 8 BPS
     2          8 BPS    Stereo       37.8 kHz
     4          4 BPS    Stereo       37.8 kHz
     8          4 BPS    Mono         37.8 kHz
+
+## Available codes according to the Green Book
+
+Duration of 1 ADPCM buffer:
+
+    N  Sector Interleaving
+    b  Bits per Sample
+    fs Sampling rate in kHz
+    t  Duration of one buffer in ms
+
+                     N   b  fs    Header Coding  t
+    CDDA             1   16 44.1       N/A       13.33
+    Level A Stereo   2   8  37.8  00010001 0x11  26.67   Abort to 26ms
+    Level A Mono     4   8  37.8  00010000 0x10  53.33
+    Level B Stereo   4   4  37.8  00000001 0x01  53.33   Abort to 26ms
+    Level B Mono     8   4  37.8  00000000 0x00  106.67  
+    Level C Stereo   8   4  18.9  00000101 0x05  106.67  Abort to 26ms
+    Level C Mono     16  4  18.9  00000100 0x04  213.33  Abort to 26ms
 
 ## Experience
 
