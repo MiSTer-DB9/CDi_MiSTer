@@ -4,9 +4,6 @@
 * Randomly no audio in Mad Dog McCree? Unclear reproduction
 * Check random audio video out of sync (e.g. Mad Dog McCree)
 * Frequency response of CDIC and MPEG audio output might not be 100% accurate
-* Add support for an emulated Peacekeeper Revolver Light Gun
-* Regression of "Historia del Arte Español" (working in DVC rc2)
-    * Blank video?
 * "Mutant Rampage - Bodyslam" has a tendency to freeze?
 * "The Last Bounty Hunter", "Drug Wars", "Mad Dog 2", "Who Shot Johnny Rock?" have regressions (works in rc2)?
 * "Crime Patrol" has video glitches?

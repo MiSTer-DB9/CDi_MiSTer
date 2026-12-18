@@ -15,3 +15,6 @@ uartlog
 /philips__cdi-220_ph3_r1.2__mb834200b-15__02f_aa__9402_z04.tc574200-le._1.7211
 save
 
+*.fst
+coverage-html
+
