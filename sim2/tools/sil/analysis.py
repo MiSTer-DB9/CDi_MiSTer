@@ -9,6 +9,7 @@ from collections import Counter
 from pathlib import Path
 import re
 from PIL import Image, ImageChops
+from .outcomes import ExpectedScenarioFailure
 
 
 def lost_ride_arrow_mask(image):
@@ -80,7 +81,7 @@ def _check_lost_ride_arrow(machine, allow_jitter, image_items=None):
     previous_frame = None
     worst_score = 1.0
     jitter_frames = []
-    previous_jitter = False
+    expected_failure = None
     for frame, path in sorted(
         machine.images.items() if image_items is None else image_items
     ):
@@ -155,51 +156,47 @@ def _check_lost_ride_arrow(machine, allow_jitter, image_items=None):
             if candidate_score >= minimum_score:
                 matches += 1
 
+        missing_frame = previous_frame is not None and frame != previous_frame + 1
+        if missing_frame:
+            raise AssertionError(
+                f"Custom Lost Ride: missing video frame before {path}; previous frame {previous_frame}"
+            )
+        previous_frame = frame
         # Pausing shifts scene progress: start looking at 1247, but allow the
         # sign to appear later. Once acquired it must remain valid every frame.
         if checked == 0 and matches == 0:
             continue
-        missing_frame = previous_frame is not None and frame != previous_frame + 1
         bad_arrow = matches != 1
-        # Resume jitter in the known example lasts one frame at a time. Missing
-        # output is never jitter, and two bad frames in succession still fail.
-        if missing_frame or (bad_arrow and (not allow_jitter or previous_jitter)):
-            diagnostic = machine.output_dir / f"lost-ride-arrow-failure-{frame}.png"
-            scene.save(diagnostic)
-            raise AssertionError(
-                f"Custom Lost Ride: missing, malformed, or duplicate arrow in {path}; "
-                f"{matches} matches, best similarity {best_score:.3f} (need {minimum_score:.2f}); "
-                f"previous checked frame {previous_frame}; sign-region image: {diagnostic}"
-            )
         if bad_arrow:
+            diagnostic = machine.output_dir / f"lost-ride-arrow-failure-{frame}.png"
+            if expected_failure is None:
+                scene.save(diagnostic)
+                message = (
+                    f"Custom Lost Ride: missing, malformed, or duplicate arrow in {path}; "
+                    f"{matches} matches, best similarity {best_score:.3f} (need {minimum_score:.2f}); "
+                    f"sign-region image: {diagnostic}"
+                )
+                if allow_jitter:
+                    expected_failure = ExpectedScenarioFailure("lost_ride_resume_broken_arrow", message)
+                else:
+                    raise AssertionError(message)
             jitter_frames.append(frame)
-        previous_jitter = bad_arrow
         if first_checked is None:
             first_checked = frame
         checked += 1
-        previous_frame = frame
         worst_score = min(worst_score, best_score)
     if checked == 0:
         raise AssertionError(
             "Custom Lost Ride: no reference-matching arrow found from frame 1247 onward"
         )
-    # Isolated defects are accepted only in the pause/resume test, and only
-    # while at least 80% of the acquired sequence remains reference-correct.
-    # This prevents alternating good/bad output from silently passing as jitter.
-    if allow_jitter and len(jitter_frames) > checked * 0.20:
-        raise AssertionError(
-            f"Custom Lost Ride after resume: excessive jitter in {machine.output_dir}: "
-            f"{len(jitter_frames)}/{checked} frames (maximum 20%); frames {jitter_frames}"
-        )
+    if expected_failure:
+        print(f"Broken arrows after resume: {len(jitter_frames)}/{checked} frames: {jitter_frames}")
+        raise expected_failure
     print(
         f"Custom Lost Ride arrow{' after resume' if allow_jitter else ''} passed: "
         f"{checked} frames ({first_checked}–{previous_frame}), "
         f"lowest similarity {worst_score:.3f}"
     )
-    if allow_jitter:
-        print(
-            f"  Tolerated {len(jitter_frames)} isolated jitter frames: {jitter_frames}"
-        )
 
 
 def check_lost_ride_arrow(machine, *, transition_report=None):
@@ -260,7 +257,7 @@ def check_lost_ride_arrow(machine, *, transition_report=None):
 
 
 def check_lost_ride_after_resume(machine):
-    """Pause/resume test: tolerate bounded, isolated arrow jitter."""
+    """Measure cadence and report the known broken-arrow behavior after resume."""
     check_mpeg_cadence(machine)
     _check_lost_ride_arrow(machine, allow_jitter=True)
 
@@ -360,13 +357,15 @@ def check_addams_family_crazy_pause(machine):
     paused = False
     timecnt = 0
     first_pause = True
+    expected_failure = None
     with machine.stdout_path.open() as log:
         for line in log:
             fields = line.split()
 
             if "MV_Pause" in fields:
                 print(f"Pause after {timecnt} first_pause {first_pause}")
-                assert first_pause or timecnt < 350, f"timecnt {timecnt} too large"
+                if not first_pause and timecnt >= 350 and expected_failure is None:
+                    expected_failure = ExpectedScenarioFailure("addams_crazy_pause_timeout", f"timecnt {timecnt} too large")
                 paused = True
                 first_pause = False
                 timecnt = 0
@@ -383,7 +382,10 @@ def check_addams_family_crazy_pause(machine):
             if fields and fields[0] == "Time":
                 timecnt += 1
 
-    assert timecnt < 350, f"timecnt {timecnt} too large"
+    if timecnt >= 350 and expected_failure is None:
+        expected_failure = ExpectedScenarioFailure("addams_crazy_pause_timeout", f"timecnt {timecnt} too large")
+    if expected_failure:
+        raise expected_failure
     print(f"Timecnt on end {timecnt}")
 
 

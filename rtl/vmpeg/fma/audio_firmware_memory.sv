@@ -1,5 +1,3 @@
-
-
 // Quartus Prime SystemVerilog Template
 //
 // True Dual-Port RAM with different read/write addresses and single read/write clock
@@ -8,9 +6,9 @@
 // Read during write produces old data on ports A and B and old data on mixed ports
 // For device families that do not support this mode (e.g. Stratix V) the ram is not inferred
 
-module worker_firmware_memory #(
+module audio_firmware_memory #(
     parameter int BYTE_WIDTH = 8,
-    ADDRESS_WIDTH = 10,
+    ADDRESS_WIDTH = 13,
     BYTES = 4,
     DATA_WIDTH_R = BYTE_WIDTH * BYTES
 ) (
@@ -26,12 +24,12 @@ module worker_firmware_memory #(
     output [DATA_WIDTH_R-1:0] data_out1,
     output [DATA_WIDTH_R-1:0] data_out2
 );
-    localparam RAM_DEPTH = 2900 >> 2;
+    localparam RAM_DEPTH = 17000 >> 2;
 
     // model the RAM with two dimensional packed array
-    logic [BYTES-1:0][BYTE_WIDTH-1:0] ram[0:RAM_DEPTH-1]  /* synthesis ramstyle = "no_rw_check" */;
+    logic [BYTES-1:0][BYTE_WIDTH-1:0] ram[0:RAM_DEPTH-1];
 
-    initial $readmemh("../rtl/mpeg/fmv/firmware2.mem", ram);
+    initial $readmemh("../rtl/vmpeg/fma/firmware.mem", ram);
 
     reg [DATA_WIDTH_R-1:0] data_reg1;
     reg [DATA_WIDTH_R-1:0] data_reg2;
@@ -64,4 +62,4 @@ module worker_firmware_memory #(
 
     assign data_out2 = data_reg2;
 
-endmodule : worker_firmware_memory
+endmodule : audio_firmware_memory

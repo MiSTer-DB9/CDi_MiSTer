@@ -1,5 +1,5 @@
 `include "videotypes.svh"
-`include "mpeg/util.svh"
+`include "vmpeg_util.svh"
 
 module cditop (
     input clk30,
@@ -84,6 +84,7 @@ module cditop (
     input  config_auto_play,
     input  config_disable_vmpeg,
     input  config_crop_st,
+    input  enable_front_vfd_overlay,
 
     input [64:0] hps_rtc
 );
@@ -256,7 +257,8 @@ module cditop (
         // Don't starve the CPU during DMA transfers
         .config_disable_cpu_starve(config_disable_cpu_starve || cdic_dma_ack || cdic_dma_req),
         .config_rgb888,
-        .config_crop_st
+        .config_crop_st,
+        .scan_pos(mcd212_scan_pos)
     );
     /*verilator tracing_on*/
 
@@ -302,6 +304,10 @@ module cditop (
 
     wire cdic_intreq;
     wire cdic_intack;
+
+    // TODO Measure SPI from SERVO during CDIC commands to be sure
+    wire cd_stop_laser_tracking;
+
     /*verilator tracing_off*/
     cdic cdic_inst (
         .clk(clk30),
@@ -328,7 +334,8 @@ module cditop (
         .cd_data,
         .cd_sector_tick,
         .cd_sector_delivered,
-        .cd_stop_sector_delivery,
+        .cd_stop_sector_delivery(cd_stop_sector_delivery),
+        .cd_stop_laser_tracking(cd_stop_laser_tracking),
         .audio_left(cdic_audio_left),
         .audio_right(cdic_audio_right),
         .sample_tick37,
@@ -352,6 +359,7 @@ module cditop (
     rgb888_s mcd212_video_out;
     linear_volume_s mpeg_dsp_volume;
 
+    /*verilator tracing_off*/
     vmpeg vmpeg_inst (
         .clk(clk30),
         .clk_mpeg,
@@ -388,9 +396,16 @@ module cditop (
         .dsp_volume(mpeg_dsp_volume),
         .ddrif
     );
+    /*verilator tracing_on*/
 
+    // Video Layers
     wire force_dvc_video = debug_force_video_plane == 2'b11;
-    assign vidout = (mcd212_vsd || force_dvc_video) ? fmv_video_out : mcd212_video_out;
+    always_comb begin
+        vidout = (mcd212_vsd || force_dvc_video) ? fmv_video_out : mcd212_video_out;
+
+        // The Front VFD overlay will overwrite everything
+        if (u3090mg_video_en && enable_front_vfd_overlay) vidout = u3090mg_vidout;
+    end
 
 `ifndef DISABLE_MAIN_CPU
     wire reset68k;
@@ -616,11 +631,20 @@ module cditop (
 
     end
 
+    mcd212_hires_raster_position mcd212_scan_pos;
+    wire u3090mg_video_en;
+    rgb888_s u3090mg_vidout;
+
     u3090mg u3090mg (
         .clk(clk30),
         .sda_in(disdat_from_uc),
         .sda_out(disdat_to_ic),
-        .scl(disclk)
+        .scl(disclk),
+        .hblank(HBlank),
+        .vblank(VBlank),
+        .video_en(u3090mg_video_en),
+        .vidout(u3090mg_vidout),
+        .mcd212_scan_pos
     );
 
     servo_hle servo (
@@ -631,9 +655,10 @@ module cditop (
         .audio_cd_in_tray,
         .cd_img_mount(cd_img_mount),
         .cd_img_mounted(cd_img_mounted),
-        .tray_is_closed
+        .tray_is_closed,
+        .cd_start_playing(cd_seek_lba_valid),
+        .cd_stop_playing(cd_stop_laser_tracking)
     );
-    /*verilator tracing_on*/
 
     always_comb begin
         slave_bus_ack = dtackslaven && !dtackslaven_q;

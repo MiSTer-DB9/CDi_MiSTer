@@ -17,6 +17,7 @@ import numpy as np
 from PIL import Image
 
 from .cadence import read_records
+from .fmv_frames import frames_and_recent
 
 
 def correlation(a, b):
@@ -54,9 +55,13 @@ def measure(video_dir, stdout_path, reference_path, frames=None, *, stderr_path=
     expected = {p["identity"]: p for p in reference["pictures"]}
     sources = {}
     decoded_identities = {}
-    for path in video_dir.glob("fmv_*.bmp"):
+    frame_names, recent = frames_and_recent(stderr_path) if stderr_path is not None else ([], {})
+    paths = (video_dir / name for name in frame_names) if stderr_path is not None else video_dir.glob("fmv_*.bmp")
+    for path in paths:
+        if not path.exists():
+            continue
         identity = sha256(path.read_bytes()).hexdigest()
-        decoded_identities[int(path.stem.split("_")[-1])] = identity
+        decoded_identities[path.name] = identity
         if identity in expected:
             with Image.open(path) as image:
                 if image.size != (576, 176):
@@ -70,18 +75,10 @@ def measure(video_dir, stdout_path, reference_path, frames=None, *, stderr_path=
     # picture still fails all the image checks below.
     available_at_capture = None
     if stderr_path is not None:
-        available_at_capture = {}
-        decoded = 0
-        for line in stderr_path.read_text().splitlines():
-            picture = re.search(r"FMV Writing .*fmv_(\d+)\.bmp", line)
-            if picture:
-                decoded = int(picture[1]) + 1
-            capture = re.search(r"Written .*video_(\d+)\.(?:png|bmp)", line)
-            if capture:
-                available_at_capture[int(capture[1])] = {
-                    decoded_identities.get(number)
-                    for number in range(max(0, decoded - 12), decoded)
-                }
+        available_at_capture = {
+            frame: {decoded_identities.get(name) for name in names}
+            for frame, (names, _) in recent.items()
+        }
 
     issues = []
     for identity in expected.keys() - sources.keys():

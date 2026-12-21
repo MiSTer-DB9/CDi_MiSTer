@@ -87,3 +87,20 @@ Pressing up is negative Y.
 Pressing down is positve Y.
 
 When the D-Pad is pressed, the Spoon will send permanently. Button presses cause transmission only on event.
+
+## Peacekeeper Revolver 22ER9020
+
+Advertises itself as 0xD3 which is "S" -> Absolute Screen
+
+Protocol coordinates are from 0 to 0x3ff / 1023
+
+Ranges of Pointer on System Shell
+
+                10 bit   /4
+    Top Y       135      33.75
+    Bottom Y    894     223.5
+    Left X      73       18.25
+    Right X     939     234.75
+
+32 top and bottom and 16 left and right ? That should do it.
+

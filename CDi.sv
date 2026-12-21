@@ -337,9 +337,37 @@ assign USER_OUT[7] = USER_OUT_DRIVE[7]; // DB9 8th pin; USER_OUT[6:0] driven by 
         "P1O[43:42],Vertical Crop,Off,On(270),On(216);",
         "P1O[40],CLUT Bits,Original(18),24;",
         "P1O[41],Crop ST border,No,Yes;",
+        "P1O[44],Front VFD Overlay,No,Yes;",
         "P1-;",
         "P1O[26:24],Audio Mixing,Original,CDIC unmixed,VMPEG unmixed,VMPEG Left,VMPEG Right;",
 
+        "P3,Peripherals;",
+        "P3-;",
+        "P3O[15],Ports,P1 Front + UART Back,P1 Back + P2 Front;",
+        "P3O[23:22],SNAC,Disabled,Only Ir RC5,Front Split Port,Back Port;",
+        "P3O[5],Overclock input device,No,Yes;",
+        "P3O[21:19],Pointer Speed,22ER9021 N,22ER9021 II,RV 8701,22ER9021 I;",
+        "P3O[45],Analog Input,Relative,Absolute;",
+
+        "P4,Hardware Config;",
+        "P4-;",
+        "P4O[13],Disable VMPEG DVC,No,Yes;",
+        "P4-;",
+        "P4-,(U) = unsafe, experimental;",
+        "P4O[16],Fast CD Seek,No,Yes(U);",
+        "P4O[11],CPU Turbo,No,Yes(U);",
+        "P4O[8],NvRAM live update,No,Yes(U);",
+
+        // [MiSTer-DB9 BEGIN] - DB9/SNAC8 support
+        // [MiSTer-DB9-Pro BEGIN] - Saturn-first joy_type (canonical bit notation; 1P-only)
+        "O[127:126],UserIO Joystick,Off,Saturn,DB9MD,DB15;",
+        // [MiSTer-DB9-Pro END]
+        "-",
+        // [MiSTer-DB9 END]
+        "-;",
+
+        "O[14],Autoplay,Yes,No;",
+        "-;",
         "P2,Debug Options;",
         "P2-;",
         "P2F1,ROM,Replace Boot ROM;",
@@ -349,29 +377,6 @@ assign USER_OUT[7] = USER_OUT_DRIVE[7]; // DB9 8th pin; USER_OUT[6:0] driven by 
         "P2O[27],CD image live update,No,Yes;",
         "P2O[12],SERVO Audio CD,No,Yes;",
         "P2O[3],UART Fake Space,No,Yes;",
-
-        "P3,Hardware Config;",
-        "P3-;",
-        "P3O[15],Ports,P1 Front + UART Back,P1 Back + P2 Front;",
-        "P3O[23:22],SNAC,Disabled,Only Ir RC5,Front Split Port,Back Port;",
-        "P3O[5],Overclock input device,No,Yes;",
-        "P3O[13],Disable VMPEG DVC,No,Yes;",
-        "P3-;",
-        "P3-,(U) = unsafe, experimental;",
-        "P3O[16],Fast CD Seek,No,Yes(U);",
-        "P3O[11],CPU Turbo,No,Yes(U);",
-        "P3O[8],NvRAM live update,No,Yes(U);",
-
-        "-;",
-        "O[21:19],Pointer Speed,22ER9021 N,22ER9021 II,RV 8701,22ER9021 I;",
-        "O[14],Autoplay,Yes,No;",
-
-        // [MiSTer-DB9 BEGIN] - DB9/SNAC8 support
-        // [MiSTer-DB9-Pro BEGIN] - Saturn-first joy_type (canonical bit notation; 1P-only)
-        "O[127:126],UserIO Joystick,Off,Saturn,DB9MD,DB15;",
-        // [MiSTer-DB9-Pro END]
-        "-;",
-        // [MiSTer-DB9 END]
 
 
         "-;",
@@ -475,6 +480,9 @@ assign USER_OUT[7] = USER_OUT_DRIVE[7]; // DB9 8th pin; USER_OUT[6:0] driven by 
     wire snac_enable_infrared = 0;
     wire [2:0] config_audio_mixing = 0;
     wire [1:0] snac_mode = 0;
+    wire enable_front_vfd_overlay = 0;
+    wire config_absolute_pointing_device = 0;
+
 `else
     // !!! All status flags must be used here in order to ensure that nothing overlaps !!!
 
@@ -500,12 +508,13 @@ assign USER_OUT[7] = USER_OUT_DRIVE[7]; // DB9 8th pin; USER_OUT[6:0] driven by 
     wire snac_enable_infrared = snac_mode != 0;
     wire [2:0] config_audio_mixing = status[26:24];
     wire enable_reset_on_cd_img_mount = !status[27];
+    wire enable_front_vfd_overlay = status[44];
+    wire config_absolute_pointing_device = status[45];
 
     wire [1:0] ar = status[33:32];
     wire [1:0] video_freak_scale = status[35:34];
     wire [1:0] vcrop_en = status[43:42];
     wire config_crop_st = status[41];
-
 
     always_ff @(posedge clk_sys) begin
         // only change during resets
@@ -940,9 +949,9 @@ assign USER_OUT[7] = USER_OUT_DRIVE[7]; // DB9 8th pin; USER_OUT[6:0] driven by 
     wire [21:0] gamma_bus;
     wire video_de;
     wire video_f1;
-    wire [7:0] r  /*verilator public_flat_rd*/;
-    wire [7:0] g  /*verilator public_flat_rd*/;
-    wire [7:0] b  /*verilator public_flat_rd*/;
+    wire [7:0] video_r  /*verilator public_flat_rd*/;
+    wire [7:0] video_g  /*verilator public_flat_rd*/;
+    wire [7:0] video_b  /*verilator public_flat_rd*/;
 
     bytestream slave_serial_out ();
     bytestream slave_serial_in ();
@@ -964,6 +973,7 @@ assign USER_OUT[7] = USER_OUT_DRIVE[7]; // DB9 8th pin; USER_OUT[6:0] driven by 
         .rts(forced_rts_flag | slave_rts),
         .serial_out(virtual_front_rxd2),
         .overclock(overclock_pointing_device),
+        .absolute_mode(config_absolute_pointing_device),
         .speed_setting(pointing_dev_speed)
     );
 
@@ -976,6 +986,7 @@ assign USER_OUT[7] = USER_OUT_DRIVE[7]; // DB9 8th pin; USER_OUT[6:0] driven by 
         .rts(forced_rts_flag | (config_first_player_back_port ? scc68070_rts : 1'b1)),
         .serial_out(scc68070_bypass_serial_in),
         .overclock(overclock_pointing_device),
+        .absolute_mode(config_absolute_pointing_device),
         .speed_setting(pointing_dev_speed)
     );
 
@@ -1105,7 +1116,7 @@ assign USER_OUT[7] = USER_OUT_DRIVE[7]; // DB9 8th pin; USER_OUT[6:0] driven by 
     assign ddr_host.busy = DDRAM_BUSY;
 
     rgb888_s cdi_video_out;
-    assign {r, g, b} = {cdi_video_out.r, cdi_video_out.g, cdi_video_out.b};
+    assign {video_r, video_g, video_b} = {cdi_video_out.r, cdi_video_out.g, cdi_video_out.b};
 
     cditop cditop (
         .clk30(clk_sys),
@@ -1189,6 +1200,7 @@ assign USER_OUT[7] = USER_OUT_DRIVE[7]; // DB9 8th pin; USER_OUT[6:0] driven by 
         .config_auto_play,
         .config_disable_vmpeg(config_disable_vmpeg),
         .config_crop_st(config_crop_st),
+        .enable_front_vfd_overlay,
 
         .hps_rtc(hps_rtc)
     );
@@ -1214,7 +1226,7 @@ assign USER_OUT[7] = USER_OUT_DRIVE[7]; // DB9 8th pin; USER_OUT[6:0] driven by 
         .HBlank(HBlank),
         .VBlank(VBlank),
         .DE(video_de),
-        .RGB_in({r, g, b}),
+        .RGB_in({video_r, video_g, video_b}),
         .HSync_out(VGA_HS),
         .VSync_out(VGA_VS),
         .HBlank_out(),

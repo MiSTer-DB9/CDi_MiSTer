@@ -10,9 +10,12 @@ module dct_coeff_huffman_decoder (
     output bit [15:0] result
 );
 
-    bit [6:0] state;
+    // The ROM output holds the next tree state, including zero at leaves.
+    // Reset selects the root without adding reset logic to the ROM registers.
+    bit force_root = 1;
+    wire [6:0] state;
 
-    typedef struct {
+    typedef struct packed {
         bit [6:0]  index;  // 0 - 111
         bit [15:0] value;
     } plm_vlc_uint_t;
@@ -179,27 +182,36 @@ module dct_coeff_huffman_decoder (
     };
     // verilog_format: on
 
-    plm_vlc_uint_t current_entry;
-    wire reached_final_state = current_entry.index == 0;
+    plm_vlc_uint_t macroblock_entry;
+    plm_vlc_uint_t coeff_entry;
+    bit selected_codetable;
+    bit entry_valid;
+    bit [15:0] held_result;
 
-    always_comb begin
-        if (codetable) current_entry = PLM_VIDEO_MACROBLOCK_ADDRESS_INCREMENT[{state[5:0], data}];
-        else current_entry = PLM_VIDEO_DCT_COEFF[{state, data}];
+    plm_vlc_uint_t current_entry;
+    assign current_entry = selected_codetable ? macroblock_entry : coeff_entry;
+    assign state = force_root ? 7'd0 : current_entry.index;
+    assign result_valid = entry_valid && (current_entry.index == 0);
+    assign result = result_valid ? current_entry.value : held_result;
+
+    // Register the complete ROM entry. Its index feeds the next read address,
+    // and its value is available in the same cycle as the original decoder.
+    always_ff @(posedge clk) begin
+        if (data_valid && !reset) begin
+            macroblock_entry <= PLM_VIDEO_MACROBLOCK_ADDRESS_INCREMENT[{state[5:0], data}];
+            coeff_entry <= PLM_VIDEO_DCT_COEFF[{state, data}];
+        end
     end
 
     always_ff @(posedge clk) begin
-        result_valid <= 0;
+        entry_valid <= data_valid && !reset;
+        if (result_valid) held_result <= current_entry.value;
 
         if (reset) begin
-            state <= 0;
+            force_root <= 1;
         end else if (data_valid) begin
-            if (reached_final_state) begin
-                result_valid <= 1;
-                result <= current_entry.value;
-                state <= 0;
-            end else begin
-                state <= current_entry.index;
-            end
+            force_root <= 0;
+            selected_codetable <= codetable;
         end
     end
 

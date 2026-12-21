@@ -619,6 +619,11 @@ class CDi {
         const char *path = lba_request               ? save_lba_state_path.c_str()
                            : first_cd_access_request ? first_cd_access_state_path.c_str()
                                                      : save_state_path.c_str();
+        // Record the exact capture boundary represented by this checkpoint.
+        if (f_fmv_m1v) {
+            fflush(f_fmv_m1v);
+            fprintf(stderr, "FMV checkpoint trace=%d bytes=%ld\n", fmv_index, ftell(f_fmv_m1v));
+        }
         if (SaveState(path)) {
             if (lba_request)
                 fprintf(stderr, "Saved state on seek LBA 0x%08x\n", save_at_lba);
@@ -1701,8 +1706,7 @@ class CDi {
                     abort();
                 printf("Written video_%03d.%s\n", frame_index, write_bmp_frames ? "bmp" : "png");
                 if (capture_vmpeg_audio)
-                    printf("AV field=%u ticks=%lu samples=%lu\n", frame_index, time30mhz,
-                           captured_audio_samples);
+                    printf("AV field=%u ticks=%lu samples=%lu\n", frame_index, time30mhz, captured_audio_samples);
                 // printf("We are at time30mhz=%ld\n", time30mhz);
 
                 uint32_t mpeg_frequency = mpeg_clk_calc_ticks * 30 / mpeg_clk_calc_ticks30;
@@ -1769,7 +1773,7 @@ class CDi {
             frame_convert.width = frame.width;
             frame_convert.height = frame.height;
 
-            char bmp_name[20];
+            char bmp_name[128];
             int w = frame.width;
             int h = frame.height;
             uint8_t *pixels = (uint8_t *)malloc(w * h * 3);
@@ -1779,7 +1783,7 @@ class CDi {
 #ifdef TRACE
             // do_trace = true;
 #endif
-            sprintf(bmp_name, "%d/fmv_%03d.bmp", instanceid, fmv_frame_cnt);
+            snprintf(bmp_name, sizeof(bmp_name), "%d/fmv_%02d_%03d.bmp", instanceid, fmv_index, fmv_frame_cnt);
             printf("FMV Writing %s at Fifo Level %d at Frame Level %d %d %d %c %d\n", bmp_name,
                    dut.rootp->emu__DOT__cditop__DOT__vmpeg_inst__DOT__video__DOT__fifo_level,
                    dut.rootp->emu__DOT__cditop__DOT__vmpeg_inst__DOT__video__DOT__pictures_in_input_fifo,
@@ -1907,29 +1911,33 @@ class CDi {
         // Only restart trace when a considerable amount of data was stored in the last
         if (fmv_collected_data_cnt < 100 && f_fmv) {
             printf("Continue with current FMV trace...\n");
+            fprintf(stderr, "FMV restart continued trace=%d bytes=%ld\n", fmv_index, ftell(f_fmv_m1v));
             return;
         }
 
         char filename[100];
+
+        if (f_fmv || f_fmv_m1v)
+                fmv_index++;
 
         if (f_fmv)
             fclose(f_fmv);
         if (f_fmv_m1v)
             fclose(f_fmv_m1v);
 
-        sprintf(filename, "%d/fmv_%d.bin", instanceid, fmv_index);
+        sprintf(filename, "%d/fmv_%02d.bin", instanceid, fmv_index);
         fprintf(stderr, "Writing to %s\n", filename);
         printf("Writing to %s\n", filename);
         f_fmv = fopen(filename, "wb");
         assert(f_fmv);
 
-        sprintf(filename, "%d/fmv_m1v_%d.bin", instanceid, fmv_index);
+        sprintf(filename, "%d/fmv_m1v_%02d.bin", instanceid, fmv_index);
         fprintf(stderr, "Writing to %s\n", filename);
         printf("Writing to %s\n", filename);
         f_fmv_m1v = fopen(filename, "wb");
         assert(f_fmv_m1v);
 
-        fmv_index++;
+        fmv_frame_cnt = 0;
     }
 
     void SetRcEye(int val) {

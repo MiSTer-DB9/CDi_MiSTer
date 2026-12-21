@@ -47,4 +47,20 @@ typedef struct {
     bit strobe;  // used to force an overwrite
 } display_parameters_s;
 
+
+// For overlays that should match MCD212 pixels
+typedef struct {
+    // Y Position of active pixels. Used for cursor sprite
+    bit [9:0] active_line;
+    // Always high resolution pixels, used for Region effects
+    bit [9:0] active_pixel;
+
+    bit new_pixel_hires;
+
+    bit hblank;
+    bit hblank_pre1;
+    bit hblank_pre2;
+    bit hblank_pre3;
+} mcd212_hires_raster_position;
+
 `endif

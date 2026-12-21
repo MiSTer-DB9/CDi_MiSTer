@@ -36,7 +36,8 @@ module cdic (
     input cd_data_valid,
     input cd_sector_tick,
     input cd_sector_delivered,
-    output cd_stop_sector_delivery,
+    output bit cd_stop_sector_delivery,
+    output bit cd_stop_laser_tracking,
 
     // Audio out
     output signed [15:0] audio_left,
@@ -356,6 +357,7 @@ module cdic (
         cd_data_valid_q <= cd_data_valid;
         cd_seek_lba_valid <= 0;
         cd_stop_sector_delivery <= 0;
+        cd_stop_laser_tracking <= 0;
 
         audio_start_playback <= 0;
         audio_stop_playback <= 0;
@@ -636,6 +638,7 @@ module cdic (
                         xbuf15_set_cnt <= 3;
                         cd_reading_active <= 0;
                         cd_stop_sector_delivery <= 1;
+                        cd_stop_laser_tracking <= 1;
                         // It might be tempting to do x_buffer_register[15] <= 1'b1; immediately here.
                         // But it won't work. It needs to be delayed. xbuf15_set_cnt will do the job
                     end
@@ -646,6 +649,7 @@ module cdic (
                         xbuf15_set_cnt <= 2;
                         cd_reading_active <= 0;
                         cd_stop_sector_delivery <= 1;
+                        cd_stop_laser_tracking <= 1;
                     end
                     16'h2b: begin
                         // Unknown purpose

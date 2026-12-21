@@ -29,7 +29,7 @@ module decoder_firmware_memory #(
     // model the RAM with two dimensional packed array
     logic [BYTES-1:0][BYTE_WIDTH-1:0] ram[0:RAM_DEPTH-1];
 
-    initial $readmemh("../rtl/mpeg/fmv/firmware.mem", ram);
+    initial $readmemh("../rtl/vmpeg/fmv/firmware.mem", ram);
 
     reg [DATA_WIDTH_R-1:0] data_reg1;
     reg [DATA_WIDTH_R-1:0] data_reg2;

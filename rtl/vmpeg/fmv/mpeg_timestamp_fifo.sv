@@ -1,4 +1,4 @@
-`include "../util.svh"
+`include "vmpeg_util.svh"
 
 module mpeg_timestamp_fifo (
     input clk,

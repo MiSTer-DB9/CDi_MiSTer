@@ -4,9 +4,6 @@
 * Randomly no audio in Mad Dog McCree? Unclear reproduction
 * Check random audio video out of sync (e.g. Mad Dog McCree)
 * Frequency response of CDIC and MPEG audio output might not be 100% accurate
-* Add support for an emulated Peacekeeper Revolver Light Gun
-* Regression of "Historia del Arte Español" (working in DVC rc2)
-    * Blank video?
 * "Mutant Rampage - Bodyslam" has a tendency to freeze?
 * "The Last Bounty Hunter", "Drug Wars", "Mad Dog 2", "Who Shot Johnny Rock?" have regressions (works in rc2)?
 * "Crime Patrol" has video glitches?
@@ -35,8 +32,6 @@
     * The Mono I hardware has the option to mix 2x 16 bit together as single mono output.
     * To allow this, the MiSTer needs to halve the volume of a single channel to fix clipping
 * Possibly adding support for other PCBs (like Mono II)
-* Refurbish I2C for the front display and show the content as picture in picture during changes?
-    * It might not even be required at all.
 * Implement the speed setting of the 22ER9017 Touchpad
     * 22ER9021 should be enough right now
 * Integration test to confirm equal output of MPEG video during simulation vs synthesis

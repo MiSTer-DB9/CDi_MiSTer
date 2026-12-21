@@ -159,7 +159,8 @@ Keep in mind that many CD images are required for this and about 70 minutes are 
 
     python tools/test_sil.py 
 
-### Example results.
+
+### Example results
 
 The dependency graph of the jobs
 
@@ -169,11 +170,14 @@ The same but for timing
 
 ![SIL Gantt Diagram](../doc/sil/sil-gantt.svg)
 
-2 tests are currently expected to fail:
+2 tests have narrowly identified expected failures (orange in the graph and
+timeline). Other failures, including MPEG comparison errors, remain failures.
+An unexpected pass fails the SIL run so that it can be investigated:
 
-`addams_family_crazypause` will fail as it does on real hardware. But it fails much faster on MiSTer for yet unknown reasons.
+`addams_family_crazypause` may exceed its pause timing limit as it does on real hardware.
+But it fails much faster on MiSTer for yet unknown reasons.
 
-`custom_lost_ride_with_pause_finish` will fail because the game stutters after resuming. Real hardware behaves like this as well
+`custom_lost_ride_with_pause_finish` may show missing, malformed or duplicate arrows in SIL frames after resuming. Real hardware also stutters
 and the issue is difficult to diagnose, because a real CD-i struggles too keep this up without handling the error condition by
 restarting the game loop. On the MiSTer the stutter will eventually disappear but synchronization might never be restored.
 I'm unsure if this can be ever resolved. The game itself is broken I fear...

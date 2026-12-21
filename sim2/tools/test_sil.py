@@ -32,6 +32,8 @@ def write_job_graph(path):
         "complete": "#bbf7d0",
         "validated": "#bfdbfe",
         "failed": "#fecaca",
+        "expected_failed": "#fdba74",
+        "unexpected_pass": "#fecaca",
     }
     lines = [
         "digraph SIL {",
@@ -82,7 +84,8 @@ def write_gantt_chart(path):
     elapsed = max(last - first, 0.001)
     label_width, timeline_width, row_height = 370, 800, 28
     height = 64 + row_height * len(runs)
-    colors = {"complete": "#86efac", "failed": "#fca5a5"}
+    colors = {"complete": "#86efac", "failed": "#fca5a5",
+              "expected_failed": "#fb923c", "unexpected_pass": "#fca5a5"}
     svg = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{label_width + timeline_width + 20}" height="{height}">',
         '<rect width="100%" height="100%" fill="white"/>',
@@ -104,7 +107,7 @@ def write_gantt_chart(path):
             2, timeline_width * (job["finished_at"] - job["started_at"]) / elapsed
         )
         duration = job["finished_at"] - job["started_at"]
-        label = f'Machine {job.get("machine", "?")} · Job {job["job_id"]}: {job["callback"]}'
+        label = f'Machine {job.get("machine", "?")} · Job {job["job_id"]}: {job["callback"]} ({job["status"]})'
         svg.append(
             f'<text x="12" y="{y + 16}" font-family="sans-serif" font-size="12">{html.escape(label)}</text>'
         )
@@ -127,6 +130,8 @@ def print_test_summary():
         "complete": "PASS",
         "validated": "VALIDATED",
         "failed": "FAIL",
+        "expected_failed": "EXPECTED FAIL",
+        "unexpected_pass": "UNEXPECTED PASS",
         "scheduled": "NOT FINISHED",
     }
     totals = dict.fromkeys(labels, 0)
@@ -142,13 +147,16 @@ def print_test_summary():
         )
         if job.get("error"):
             print(f"    {job['error']}")
+        if job.get("fmv_comparison"):
+            print(f"    FMV: {job['fmv_comparison']}")
         if job.get("analysis_command"):
             print(
                 f"    Re-run analysis: sh {shlex.quote(str(job['analysis_command']))}"
             )
     print(
         f"Total: {len(jobs)} runs; {totals['complete']} passed, "
-        f"{totals['validated']} validated, {totals['failed']} failed, "
+        f"{totals['validated']} validated, {totals['expected_failed']} expected failures, "
+        f"{totals['failed']} failed, {totals['unexpected_pass']} unexpected passes, "
         f"{totals['scheduled']} not finished",
         flush=True,
     )
@@ -158,6 +166,10 @@ def build_machine():
     sim_dir = Path(__file__).resolve().parents[1]
     subprocess.run(["bash", sim_dir / "produce_cdi_rom.sh"], cwd=sim_dir, check=True)
     subprocess.run([sim_dir / "build_top.sh"], cwd=sim_dir, check=True)
+    subprocess.run(
+        ["c++", "-std=c++17", "-O2", "tools/compare_fmv.cpp", "imgwrite.cpp",
+         "-lpng", "-o", "obj_dir/compare_fmv"], cwd=sim_dir, check=True
+    )
 
 
 def _run_analysis(machine, analyzer, name, *, analysis_test=None, **options):
@@ -251,6 +263,7 @@ def custom_lost_ride_game_reached(machine):
             disc_image="images/lostride_recomp.bin",
             event_script="stimulus/lost_ride_recomp_with_pause.event",
             restore_state=restore_state,
+            expected_failure="lost_ride_resume_broken_arrow",
         )
 
 
@@ -377,6 +390,8 @@ def addams_family_slowmotion_reached(machine):
         disc_image="images/addams.bin",
         event_script="stimulus/addams_slowmotion.event",
         restore_state=restore_state,
+        fmv_compare=True,
+        fmv_context=machine.fmv_checkpoint_history,
     )
 
     Machine().run_machine(
@@ -384,6 +399,8 @@ def addams_family_slowmotion_reached(machine):
         disc_image="images/addams.bin",
         event_script="stimulus/addams_freeze.event",
         restore_state=restore_state,
+        fmv_compare=True,
+        fmv_context=machine.fmv_checkpoint_history,
     )
 
 
@@ -396,6 +413,8 @@ def addams_family_pbc_reached(machine):
         disc_image="images/addams.bin",
         event_script="stimulus/addams_seek.event",
         restore_state=restore_state,
+        fmv_compare=True,
+        fmv_context=machine.fmv_checkpoint_history,
     )
 
     Machine().run_machine(
@@ -403,6 +422,8 @@ def addams_family_pbc_reached(machine):
         disc_image="images/addams.bin",
         event_script="stimulus/addams_pause.event",
         restore_state=restore_state,
+        fmv_compare=True,
+        fmv_context=machine.fmv_checkpoint_history,
     )
 
     Machine().run_machine(
@@ -410,6 +431,9 @@ def addams_family_pbc_reached(machine):
         disc_image="images/addams.bin",
         event_script="stimulus/addams_crazypause.event",
         restore_state=restore_state,
+        expected_failure="addams_crazy_pause_timeout",
+        fmv_compare=True,
+        fmv_context=machine.fmv_checkpoint_history,
     )
 
     # Freeze Frame and Slow Motion are taking the same pathes first
@@ -418,6 +442,8 @@ def addams_family_pbc_reached(machine):
         disc_image="images/addams.bin",
         event_script="stimulus/addams_slowmotion.event",
         restore_state=restore_state,
+        fmv_checkpoint=True,
+        fmv_context=machine.fmv_checkpoint_history,
         save_at_frame=(
             362,  # Just after Slow Motion PBC has been opened
             "savestates/cdi_addams_slow_motion_reached.vls",
@@ -442,6 +468,7 @@ def boot_save_state_ready(machine):
         disc_image="images/addams.bin",
         save_at_frame=(313, "savestates/cdi_addams_before_pbc.vls"),
         restore_state=restore_state,
+        fmv_checkpoint=True,
     )
 
     Machine().run_machine(
@@ -449,6 +476,7 @@ def boot_save_state_ready(machine):
         disc_image="images/nimh_alt.bin",
         event_script="stimulus/nimh1_alt_resume.event",
         restore_state=restore_state,
+        fmv_compare=True,
     )
 
     Machine().run_machine(
@@ -456,6 +484,7 @@ def boot_save_state_ready(machine):
         disc_image="images/nimh.bin",
         event_script="stimulus/nimh_resume.event",
         restore_state=restore_state,
+        fmv_compare=True,
     )
 
     Machine().run_machine(
@@ -644,6 +673,7 @@ def main():
                     if args.test == "lost-ride-with-pause"
                     else "stimulus/lost_ride_recomp_no_pause.event"
                 ),
+                expected_failure=("lost_ride_resume_broken_arrow" if args.test == "lost-ride-with-pause" else None),
             )
         else:
             Machine().run_machine(

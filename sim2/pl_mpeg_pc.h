@@ -201,6 +201,9 @@ typedef struct {
 	double time;
 	unsigned int width;
 	unsigned int height;
+	// Picture metadata follows the frame buffers through decoder reordering.
+	int picture_type;
+	int temporal_ref;
 	plm_plane_t y;
 	plm_plane_t cr;
 	plm_plane_t cb;
@@ -1681,6 +1684,10 @@ int plm_buffer_has(plm_buffer_t *self, size_t count) {
 }
 
 int plm_buffer_read(plm_buffer_t *self, int count) {
+	if (!plm_buffer_has(self, count)) {
+		return 0;
+	}
+
 	int value = 0;
 
 	while (count) {
@@ -3045,7 +3052,7 @@ void plm_video_init_frame(plm_video_t *self, plm_frame_t *frame, uint8_t *base) 
 
 void plm_video_decode_picture(plm_video_t *self) {
 
-	plm_buffer_skip(self->buffer, 10); // skip temporalReference
+	int temporal_ref = plm_buffer_read(self->buffer, 10);
 	self->picture_type = plm_buffer_read(self->buffer, 3);
 	plm_buffer_skip(self->buffer, 16); // skip vbv_delay
 
@@ -3079,6 +3086,8 @@ void plm_video_decode_picture(plm_video_t *self) {
 		self->motion_backward.r_size = f_code - 1;
 	}
 
+	self->frame_current.picture_type = self->picture_type;
+	self->frame_current.temporal_ref = temporal_ref;
 	plm_frame_t frame_temp = self->frame_forward;
 	if (
 		self->picture_type == PLM_VIDEO_PICTURE_TYPE_INTRA ||
@@ -3100,7 +3109,7 @@ void plm_video_decode_picture(plm_video_t *self) {
 	while (PLM_START_IS_SLICE(self->start_code)) {
 
 		plm_video_decode_slice(self, self->start_code & 0x000000FF);
-		if (self->macroblock_address >= self->mb_size - 2) {
+		if (self->macroblock_address >= self->mb_size - 1) {
 			break;
 		}
 		self->start_code = plm_buffer_next_start_code(self->buffer);
@@ -3514,8 +3523,32 @@ void plm_video_decode_block(plm_video_t *self, int block) {
 
 	int *s = self->block_data;
 	int si = 0;
-	
-
+	if (self->macroblock_intra) {
+		// Overwrite (no prediction)
+		if (n == 1) {
+			int clamped = plm_clamp((s[0] + 128) >> 8);
+			PLM_BLOCK_SET(d, di, dw, si, 8, 8, clamped);
+			s[0] = 0;
+		}
+		else {
+			plm_video_idct(s);
+			PLM_BLOCK_SET(d, di, dw, si, 8, 8, plm_clamp(s[si]));
+			memset(self->block_data, 0, sizeof(self->block_data));
+		}
+	}
+	else {
+		// Add data to the predicted macroblock
+		if (n == 1) {
+			int value = (s[0] + 128) >> 8;
+			PLM_BLOCK_SET(d, di, dw, si, 8, 8, plm_clamp(d[di] + value));
+			s[0] = 0;
+		}
+		else {
+			plm_video_idct(s);
+			PLM_BLOCK_SET(d, di, dw, si, 8, 8, plm_clamp(d[di] + s[si]));
+			memset(self->block_data, 0, sizeof(self->block_data));
+		}
+	}
 }
 
 void plm_video_idct(int *block) {

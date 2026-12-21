@@ -60,3 +60,5 @@ c5_pin_model_dump.txt
 /sim2/images
 
 /sim2/cdimono1
+*.info
+*.dat

@@ -1,3 +1,5 @@
+`include "bus.svh"
+
 module pointing_device (
     input clk,
     input wire [15:0] mister_joystick,
@@ -6,6 +8,7 @@ module pointing_device (
     input rts,
     input overclock,
     input [2:0] speed_setting,
+    input absolute_mode,
     bytestream.source serial_out
 );
 
@@ -31,19 +34,23 @@ module pointing_device (
     // 1200 baud is eqivalent to 120 byte/s
     // 30e6 / 120 is 250000
     // For overclocking: 30e6 / 50 Hz video / 3 = 200000
-    wire [18:0] kTicksPerByte = overclock ? 200000 : 250000;
+    parameter kTicksPerByte_1200Baud = 250000;
+    parameter kTicksPerByte_Overclock = 200000;
+    wire [18:0] ticks_per_byte = overclock ? kTicksPerByte_Overclock : kTicksPerByte_1200Baud;
 
     typedef enum bit [2:0] {
         DEVICE_ID,  // Always start with this after RTS is asserted
         IDLE,
         BYTE0,  // 1 1 B1 B2 Y7 Y6 X7 X6
         BYTE1,  // 1 0 X5 X4 X3 X2 X1 X0
-        BYTE2  // 1 0 Y5 Y4 Y3 Y2 Y1 Y0
+        BYTE2,  // 1 0 Y5 Y4 Y3 Y2 Y1 Y0
+        BYTE3  // for absolute devices
     } e_state;
 
-    typedef enum bit {
+    typedef enum bit [1:0] {
         MANEUVERING,  // e.g. Paddle Controller
-        RELATIVE  // e.g. Mouse
+        RELATIVE,  // e.g. Mouse
+        ABSOLUTE  // e.g. Peacekeeper Revolver 22ER9020
     } e_device_type;
 
     // Currently active device
@@ -51,7 +58,7 @@ module pointing_device (
 
     e_state state;
     bit [18:0] cnt;
-    bit [7:0] frame[3];
+    bit [7:0] frame[4];
 
     bit perform_transmit;
 
@@ -62,8 +69,20 @@ module pointing_device (
 
     bit signed [7:0] speed;
 
+    // On the CD-i core, MiSTer will provide a range of -127 .. 127
+    // -128 is only present on PSX core
     bit signed [7:0] x_analog;
     bit signed [7:0] y_analog;
+
+    bit  [9:0] abs_x;
+    bit  [9:0] abs_y;
+
+    // Absolute devices on MiSTer are not ideal. There is no indication whether a Light gun is
+    // currently pointing at the screen or not. So, I assume that if there is no jitter at all for many frames
+    // that the gun is no longer pointing at the screen. Until then, we will repeat the frames as asked by the specification
+    bit [2:0] absolute_repeat_cnt;
+    bit absolute_pen_down;
+    bit absolute_pen_down_q;
 
     bit signed [7:0] x;
     bit signed [7:0] y;
@@ -93,6 +112,7 @@ module pointing_device (
     bit signed [7:0] x_mouse;
     bit signed [7:0] y_mouse;
 
+
     // Speed settings of various pointing devices
     // thx to https://github.com/Stovent/ for measuring the 22ER9021:
     //   speed I only sends 1
@@ -112,6 +132,7 @@ module pointing_device (
     always_comb begin
         x = 0;
         y = 0;
+        absolute_pen_down = 0;
 
         // combine joystick and mouse buttons
         // The gamepad uses the layout of the 22ER9017
@@ -133,31 +154,56 @@ module pointing_device (
         x_analog = mister_joystick_analog[7:0];
         y_analog = mister_joystick_analog[15:8];
 
-        // map analog input to -18..+18 with a deadzone of 28x28
-        x_analog = deadzone_calc(x_analog) / 6;
-        y_analog = deadzone_calc(y_analog) / 6;
+        // Top Left 0 0
+        // Bottom Right 0x3ff 0x3ff
+        // Scale X 1 - 1023 with 512 being the center
+        // Scale Y 1 - 1023 with 512 being the center
+        abs_x = 512 + x_analog * 4 + 10'(x_analog / 32);
+        abs_y = 512 + y_analog * 4 + 10'(y_analog / 32);
+
+        if (!absolute_mode) begin
+            // map analog input to -18..+18 with a deadzone of 28x28
+            x_analog = deadzone_calc(x_analog) / 6;
+            y_analog = deadzone_calc(y_analog) / 6;
+        end
 
         // set mouse coordinates
         x_mouse = mouse_saturate(x_mouse_acc);
         y_mouse = mouse_saturate(y_mouse_acc);
 
         digital_movement = mister_joystick[3:0] != 0;
+
+        // only relevant for non absolute mode
         analog_movement = (x_analog != 0) || (y_analog != 0);
 
         // prioritize analog > digital > mouse
         if (device_type == RELATIVE) begin
+            // overwrite potential dpad derived x and y values
             x = x_mouse;
             y = y_mouse;
         end
         if (device_type == MANEUVERING && analog_movement) begin
+            // overwrite potential mouse movement
+            x = x_analog;
+            y = y_analog;
+        end
+        if (device_type == ABSOLUTE) begin
+            // will not be transmitted but required to check for changes
             x = x_analog;
             y = y_analog;
         end
 
         // Only transmit when buttons have changed or when we are moving the cursor
         // Even so, the speed is not changed, we must transmit permanently.
-        perform_transmit = (b1 != b1_q) || (b2 != b2_q) || (x != x_q) || 
-                    (y != y_q) || (x !=0 ) || (y !=0 );
+        perform_transmit = (b1 != b1_q) || (b2 != b2_q) || (x != x_q) || (y != y_q);
+
+        if (device_type == ABSOLUTE) begin
+            absolute_pen_down = (absolute_repeat_cnt != 0) || (x != x_q) || (y != y_q);
+            perform_transmit |= (absolute_repeat_cnt != 0) || (absolute_pen_down_q != absolute_pen_down);
+        end else begin
+            perform_transmit |= (x != 0) || (y != 0);
+        end
+
     end
 
     always_ff @(posedge clk) begin
@@ -178,18 +224,20 @@ module pointing_device (
 
         if (rts) begin
             state <= DEVICE_ID;
-            cnt   <= kTicksPerByte;
+            cnt   <= ticks_per_byte;
         end else if (cnt != 0) begin
             cnt <= cnt - 1;
         end else begin
-            cnt <= kTicksPerByte;
+            cnt <= ticks_per_byte;
 
             case (state)
                 DEVICE_ID: begin
-                    if (device_type == RELATIVE) begin
-                        serial_out.data <= ("M" | (1 << 7));  // relative
+                    if (device_type == ABSOLUTE) begin
+                        serial_out.data <= ("S" | (1 << 7));  // Absolute screen like the 22ER9020
+                    end else if (device_type == RELATIVE) begin
+                        serial_out.data <= ("M" | (1 << 7));  // Relative
                     end else begin
-                        serial_out.data <= ("J" | (1 << 7));  // maneuvering
+                        serial_out.data <= ("J" | (1 << 7));  // Maneuvering
                     end
 
                     state <= IDLE;
@@ -197,6 +245,7 @@ module pointing_device (
                 end
                 IDLE: begin
                     // do nothing
+                    cnt <= 2;
                 end
                 BYTE0: begin
                     serial_out.data <= frame[0];
@@ -210,6 +259,15 @@ module pointing_device (
                 end
                 BYTE2: begin
                     serial_out.data <= frame[2];
+
+                    // Absolute devices have 4 bytes instead of 3
+                    if (device_type == ABSOLUTE) state <= BYTE3;
+                    else state <= IDLE;
+
+                    serial_out.write <= 1;
+                end
+                BYTE3: begin
+                    serial_out.data <= frame[3];
                     state <= IDLE;
                     serial_out.write <= 1;
                 end
@@ -219,15 +277,21 @@ module pointing_device (
 
 
         // Change whole frame at the same time before transmitting the next
-        if (cnt == 1 && state == IDLE) begin
+        if (cnt == 1 && state == IDLE && !rts) begin
             significant_mouse_movement_latch <= 0;
 
             // Setup transmission of pointing device data, send correct
             // device ID first if required.
-            if (significant_mouse_movement_latch && !digital_movement && !analog_movement && (device_type != RELATIVE)) begin
+            if (significant_mouse_movement_latch && !digital_movement && !analog_movement && !absolute_mode && (device_type != RELATIVE)) begin
+                $display("RELATIVE");
                 device_type <= RELATIVE;
                 state <= DEVICE_ID;
-            end else if ((digital_movement || analog_movement) && (device_type != MANEUVERING)) begin
+            end else if (absolute_mode && (device_type != ABSOLUTE)) begin
+                $display("ABSOLUTE");
+                device_type <= ABSOLUTE;
+                state <= DEVICE_ID;
+            end else if ((digital_movement || analog_movement) && !absolute_mode && (device_type != MANEUVERING)) begin
+                $display("MANEUVERING");
                 device_type <= MANEUVERING;
                 state <= DEVICE_ID;
             end else if (perform_transmit) begin
@@ -236,10 +300,32 @@ module pointing_device (
                 y_q <= y;
                 b1_q <= b1;
                 b2_q <= b2;
+                absolute_pen_down_q <= absolute_pen_down;
 
-                frame[0] <= {2'b11, b1, b2, y[7:6], x[7:6]};
-                frame[1] <= {2'b10, x[5:0]};
-                frame[2] <= {2'b10, y[5:0]};
+                if ((device_type == ABSOLUTE) && ((x != x_q) || (y != y_q))) begin
+                    absolute_repeat_cnt <= 7;
+                end else if (absolute_repeat_cnt != 0) begin
+                    absolute_repeat_cnt <= absolute_repeat_cnt - 1;
+                end
+
+                if (device_type == ABSOLUTE) begin
+                    // 1 1 B1 B2 X9 X8 X7 X6
+                    // 1 0 pd  0 Y9 Y8 Y7 Y6
+                    // 1 0 X5 X4 X3 X2 X1 X0
+                    // 1 0 Y5 Y4 Y3 Y2 Y1 Y0
+                    frame[0] <= {2'b11, b1, b2, abs_x[9:6]};
+                    frame[1] <= {2'b10, absolute_pen_down, 1'b0, abs_y[9:6]};
+                    frame[2] <= {2'b10, abs_x[5:0]};
+                    frame[3] <= {2'b10, abs_y[5:0]};
+                end else begin
+                    // Relative and maneuvering
+                    // 1 1 B1 B2 Y7 Y6 X7 X6
+                    // 1 0 X5 X4 X3 X2 X1 X0
+                    // 1 0 Y5 Y4 Y3 Y2 Y1 Y0
+                    frame[0] <= {2'b11, b1, b2, y[7:6], x[7:6]};
+                    frame[1] <= {2'b10, x[5:0]};
+                    frame[2] <= {2'b10, y[5:0]};
+                end
                 $display("INPUT FRAME Buttons:%d%d  X:%d  Y:%d", b1, b2, x, y);
 
                 state <= BYTE0;
